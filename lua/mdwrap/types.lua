@@ -8,7 +8,7 @@
 -- 命名沿用参考文档（mrcjkb nvim-best-practices）的 `myplugin.X` 风格，前缀 `mdwrap.`。
 
 ---@alias mdwrap.AtomClass "cjk"|"word"|"space"|"zwsp"|"atomic"|"punct_no_break_before"|"punct_no_break_after"
----@alias mdwrap.AtomKind  "code"|"math"|"link"|"cite"|"shortcode"
+---@alias mdwrap.AtomKind  "code"|"math"|"link"|"cite"|"shortcode"|"attributes"
 ---@alias mdwrap.CharAttr  "PUN_FORBIT_BREAK_AFTER"|"PUN_FORBIT_BREAK_BEFORE"|"CJK_PUN"|"CJK"|"OTHER"
 ---@alias mdwrap.WidthFn   fun(s:string):integer
 ---@alias mdwrap.BlockAction "wrap"|"preserve"|"table"

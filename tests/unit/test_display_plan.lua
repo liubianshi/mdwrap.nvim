@@ -39,6 +39,16 @@ local brackets = {
 plan = assert(layout.plan(brackets, { width = 8, bracket_as_unit = true }))
 assert(plan[1].last == 2 and plan[2].first == 3)
 
+for _, pair in ipairs({ { "《", "》" }, { "〈", "〉" } }) do
+  local title = {
+    atom("阅", 2, "cjk"), atom("读", 2, "cjk"), atom(pair[1], 2, "punct_no_break_after"),
+    atom("甲", 2, "cjk"), atom("，", 2, "punct_no_break_before"),
+    atom("乙", 2, "cjk"), atom(pair[2], 2, "punct_no_break_before"),
+  }
+  plan = assert(layout.plan(title, { width = 10, bracket_as_unit = true }))
+  assert(plan[1].last == 5 and plan[2].first == 6)
+end
+
 local marked = { atom("中", 2, "cjk"), atom("\226\128\139", 0, "zwsp"), atom("文", 2, "cjk") }
 layout.wrap(marked, { width = 2 })
 layout.plan(marked, { width = 2 })

@@ -22,7 +22,8 @@ end
 local function display_mode()
   local mode = vim.api.nvim_get_mode().mode
   if mode == "v" or mode == "V" or mode == "\22" then return "v" end
-  return mode == "n" and "n" or mode:sub(1, 1) == "i" and "i" or nil
+  if mode == "n" or mode == "c" then return mode end
+  return mode:sub(1, 1) == "i" and "i" or nil
 end
 
 local function release(window)
@@ -245,7 +246,7 @@ local function row_plan(window, state, row, prefix, rest_prefix, width, plan_wid
     source, prefix, rest_prefix, width, plan_width, level, vim.o.ambiwidth,
     wrap_sentence, options.cjk_break_at_punct_only, options.bracket_as_unit,
   })
-  local preserve = mode == "v" or (mode == "i" and display_options.insert_mode == "wrap")
+  local preserve = mode == "c" or mode == "v" or (mode == "i" and display_options.insert_mode == "wrap")
   if preserve and previous and previous.key == plan_key then
     local result = padding_marks(source, row, cached.rest_width, previous.endings, width, marks)
     if result then state.plans[row] = previous; return result end

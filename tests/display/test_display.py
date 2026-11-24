@@ -140,6 +140,24 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(self.editor.funcs.getreg("a"), before["lines"][0] + "\n")
         self.assertGreater(self.editor.funcs.search("Last", "w"), 0)
 
+    def test_pandoc_span_wraps_at_punctuation_inside_brackets(self):
+        first = "这类务实合作的一类典型抓手，"
+        source = "[" + first + "是在不改动各国国内法的前提下，围绕数据隐私认证搭建合规工具。]" + '{custom-style="Hyperlink"}'
+        self.editor.command("setlocal conceallevel=0")
+        self.render([source], width=40, display_options={"max_width": 36})
+        self.assertEqual(self.rows(2), ["[" + first, "是在不改动各国国内法的前提下，"])
+        self.assertEqual(list(self.editor.current.buffer), [source])
+
+    def test_pandoc_span_keeps_nested_code_attributes_and_other_links_atomic(self):
+        attrs = '{#ref custom-style="a } b"}'
+        source = '[甲 `x y` 乙]' + attrs + ' [ref] [text](url)'
+        items = self.editor.exec_lua("""
+            local items = require('mdwrap.atoms').atomize_mapped(..., {conceal = false})
+            return items
+        """, source)
+        self.assertEqual([(item["text"], item["atomic_kind"]) for item in items if item["class"] == "atomic"],
+                         [("`x y`", "code"), (attrs, "attributes"), ("[ref]", "link"), ("[text](url)", "link")])
+
     def test_mapped_conceal_coordinates(self):
         self.source(["**中文** 后文"])
         mapped = self.editor.exec_lua("return require('mdwrap.atoms').atomize_mapped('**中文** 后文')")
@@ -594,6 +612,29 @@ class DisplayTests(unittest.TestCase):
             return result
         """)
         self.assertEqual(result, [[False, True, ">>"], [False, True, ">>"]])
+
+    def test_command_line_keeps_preview_during_commands_and_searches(self):
+        line = "First sentence. Second sentence. Last sentence."
+        self.render([line, "", line])
+        screen = self.rows(5)
+        before = self.snapshot()
+        self.assertTrue(self.marks())
+        for key, text, finish in ((":", "let g:cmdline_test = 1", "\r"),
+                                  ("/", "Second", "\x1b"), ("?", "First", "\r")):
+            with self.subTest(key=key):
+                for keys in (key, text):
+                    self.editor.input(keys)
+                    self.settle()
+                    self.assertEqual(self.editor.api.get_mode()["mode"], "c")
+                    self.assertTrue(self.option("wrap"))
+                    self.assertTrue(self.marks())
+                    self.assertEqual(self.rows(5), screen)
+                self.editor.input(finish)
+                self.settle()
+                self.assertEqual(self.editor.api.get_mode()["mode"], "n")
+                self.assertEqual(self.rows(5), screen)
+        self.assertEqual(self.editor.eval("g:cmdline_test"), 1)
+        self.assertEqual(self.snapshot(), before)
 
     def test_modes_and_option_restoration(self):
         self.render(["First sentence. Second sentence. Last sentence."])

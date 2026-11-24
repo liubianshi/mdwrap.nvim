@@ -70,12 +70,35 @@ local CITE_PAT = "^@[%w_][%w_:%-%.#%$%%&+%?<>~/]*"
 local cp = chardata.utf8_cp
 local char_len = chardata.utf8_char_len
 
+-- markdown_inline parses the label of a Pandoc bracketed span as a shortcut
+-- link. In the preview its contents are prose, including any nested markup.
+local function attribute_end(source, start)
+  if source:sub(start, start) ~= "{" then return end
+  local head = source:match("^%s*([^%s}]+)", start + 1)
+  if not head or not (head:match("^[.#]") or head:match("^[%w_:%-]+=")) then return end
+  local quote
+  local pos = start + 1
+  while pos <= #source do
+    local ch = source:sub(pos, pos)
+    if ch == "\\" then pos = pos + 1
+    elseif quote then
+      if ch == quote then quote = nil end
+    elseif ch == '"' or ch == "'" then quote = ch
+    elseif ch == "}" then return pos end
+    pos = pos + 1
+  end
+end
+
 --- 收集 atomic 节点的字节区间（0-indexed col，单逻辑行）。
-local function collect_atomic(node, spans)
+local function collect_atomic(node, spans, preview_source)
   for child in node:iter_children() do
     if child:named() then
-      if ATOMIC_TYPES[child:type()] then
-        local _, sc, _, ec = child:range()
+      local _, sc, _, ec = child:range()
+      local attr_end = preview_source and child:type() == "shortcut_link" and attribute_end(preview_source, ec + 1)
+      if attr_end then
+        collect_atomic(child, spans, preview_source)
+        spans[#spans + 1] = { sc = ec, ec = attr_end, ty = "attributes" }
+      elseif ATOMIC_TYPES[child:type()] then
         local label_end
         for part in child:iter_children() do
           if part:type() == "link_text" then
@@ -86,7 +109,7 @@ local function collect_atomic(node, spans)
         end
         spans[#spans + 1] = { sc = sc, ec = ec, ty = child:type(), label_end = label_end }
       else
-        collect_atomic(child, spans) -- 递归找嵌套 atomic（如 **`code`**）
+        collect_atomic(child, spans, preview_source) -- 递归找嵌套 atomic（如 **`code`**）
       end
     end
   end
@@ -166,10 +189,11 @@ end
 
 ---@param str string 单逻辑行（无换行）
 ---@param opts mdwrap.AtomizeOpts?
+---@param preview? boolean
 ---@return table<integer, {sc:integer, ec:integer, ty:string, label_end?:integer}>
 ---@return {sc:integer, ec:integer}[]
 ---@return {at:integer, w:integer}[]
-local function parse_spans(str, opts)
+local function parse_spans(str, opts, preview)
   opts = opts or {}
   local conceal_on = opts.conceal ~= false
 
@@ -179,7 +203,7 @@ local function parse_spans(str, opts)
   local root = trees[1]:root()
 
   local atomic = {}
-  collect_atomic(root, atomic)
+  collect_atomic(root, atomic, preview and str)
   table.sort(atomic, function(a, b) return a.sc < b.sc end)
   -- atomic 起点 → span 映射
   local atomic_at = {}
@@ -323,7 +347,7 @@ end
 function M.atomize_mapped(str, opts)
   opts = opts or {}
   local width_fn = opts.width_fn or vim.fn.strdisplaywidth
-  local atomic_at, hidden, adds = parse_spans(str, opts)
+  local atomic_at, hidden, adds = parse_spans(str, opts, true)
   ---@type mdwrap.SourceAtom[]
   local result = {}
   local offset = 0
@@ -337,7 +361,8 @@ function M.atomize_mapped(str, opts)
       local class, kind
       if span then
         class = "atomic"
-        kind = span.ty == "code_span" and "code" or span.ty == "latex_block" and "math" or "link"
+        kind = span.ty == "code_span" and "code" or span.ty == "latex_block" and "math"
+          or span.ty == "attributes" and "attributes" or "link"
       else
         local attr = chardata.char_attr(cp(text) or 0)
         if text == " " or text == "\t" then class = "space"
