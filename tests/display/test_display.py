@@ -1,21 +1,34 @@
 import logging
 import os
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 import pynvim
 
-
 logging.disable(logging.CRITICAL)
 ROOT = Path(__file__).resolve().parents[2]
-RENDER = Path(os.environ.get("RENDER_MARKDOWN_PATH", Path.home() / ".local/share/nvim/lazy/render-markdown.nvim"))
+RENDER = Path(
+    os.environ.get(
+        "RENDER_MARKDOWN_PATH",
+        Path.home() / ".local/share/nvim/lazy/render-markdown.nvim",
+    )
+)
 
 
 class DisplayTests(unittest.TestCase):
     def setUp(self):
-        self.editor = pynvim.attach("child", argv=[
-            "nvim", "--embed", "--headless", "--clean", "-n", "-u", str(ROOT / "tests/minimal_init.lua"),
-        ])
+        self.editor = pynvim.attach(
+            "child",
+            argv=[
+                "nvim",
+                "--embed",
+                "--headless",
+                "--clean",
+                "-n",
+                "-u",
+                str(ROOT / "tests/minimal_init.lua"),
+            ],
+        )
         self.editor.ui_attach(40, 16, rgb=True)
         self.editor.exec_lua("""
             vim.o.number = false
@@ -47,25 +60,32 @@ class DisplayTests(unittest.TestCase):
         self.editor.command("redraw!")
 
     def source(self, lines):
-        self.editor.exec_lua("""
+        self.editor.exec_lua(
+            """
             local lines = ...
             vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
             vim.bo.filetype = 'markdown'
             vim.bo.modified = false
             vim.treesitter.start(0, 'markdown')
-        """, lines)
+        """,
+            lines,
+        )
 
     def render(self, lines, width=40, display_options=None):
         self.editor.ui_try_resize(width, 16)
         self.source(lines)
-        self.editor.exec_lua("""
+        self.editor.exec_lua(
+            """
             _G.render_opts = require('mdwrap.integrations.render_markdown').extend({}, ...)
             _G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
-        """, display_options or {})
+        """,
+            display_options or {},
+        )
         self.settle()
 
     def rows(self, count=5, window=0):
-        return self.editor.exec_lua("""
+        return self.editor.exec_lua(
+            """
             local count, window = ...
             local position = vim.api.nvim_win_get_position(window)
             local width = vim.api.nvim_win_get_width(window)
@@ -78,10 +98,14 @@ class DisplayTests(unittest.TestCase):
                 rows[#rows + 1] = table.concat(cells):gsub(' +$', '')
             end
             return rows
-        """, count, window)
+        """,
+            count,
+            window,
+        )
 
     def marks(self, window=0):
-        return self.editor.exec_lua("""
+        return self.editor.exec_lua(
+            """
             local window = ...
             local buffer = window == 0 and 0 or vim.api.nvim_win_get_buf(window)
             local result = {}
@@ -91,11 +115,14 @@ class DisplayTests(unittest.TestCase):
                 end
             end
             return result
-        """, window)
+        """,
+            window,
+        )
 
     def setup_renderer(self, display_options=None, render_options=None):
         self.editor.exec_lua("vim.opt.runtimepath:append(...)", str(RENDER))
-        self.editor.exec_lua("""
+        self.editor.exec_lua(
+            """
             local display_options, render_options = ...
             local opts = vim.tbl_deep_extend('force', {
                 debounce = 0, render_modes = true,
@@ -106,7 +133,10 @@ class DisplayTests(unittest.TestCase):
             _G.render_opts = require('mdwrap.integrations.render_markdown').extend(opts, display_options)
             require('render-markdown').setup(_G.render_opts)
             vim.cmd('runtime! plugin/render-markdown.lua')
-        """, display_options or {}, render_options or {})
+        """,
+            display_options or {},
+            render_options or {},
+        )
 
     def snapshot(self):
         return self.editor.exec_lua("""
@@ -120,6 +150,20 @@ class DisplayTests(unittest.TestCase):
     def option(self, name):
         return self.editor.eval("&" + name)
 
+    def conceal_aware_wrap(self):
+        return self.editor.funcs.has("nvim-0.13") == 1
+
+    def assert_no_legacy_link_marks(self):
+        if not self.conceal_aware_wrap():
+            return
+        self.assertTrue(
+            all(
+                mark[3].get("conceal") is None
+                and mark[3].get("virt_text_pos") != "overlay"
+                for mark in self.marks()
+            )
+        )
+
     def test_sentence_break_and_no_text_changes(self):
         self.source(["First sentence. Second sentence. Last sentence."])
         self.editor.funcs.setreg("a", "unchanged")
@@ -129,7 +173,9 @@ class DisplayTests(unittest.TestCase):
             opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence.", "Last sentence."]
+        )
         self.assertTrue(self.marks())
         self.assertEqual(before, self.snapshot())
         self.editor.exec_lua("for _ = 1, 5 do require('mdwrap.display').refresh() end")
@@ -142,7 +188,12 @@ class DisplayTests(unittest.TestCase):
 
     def test_pandoc_span_wraps_at_punctuation_inside_brackets(self):
         first = "这类务实合作的一类典型抓手，"
-        source = "[" + first + "是在不改动各国国内法的前提下，围绕数据隐私认证搭建合规工具。]" + '{custom-style="Hyperlink"}'
+        source = (
+            "["
+            + first
+            + "是在不改动各国国内法的前提下，围绕数据隐私认证搭建合规工具。]"
+            + '{custom-style="Hyperlink"}'
+        )
         self.editor.command("setlocal conceallevel=0")
         self.render([source], width=40, display_options={"max_width": 36})
         self.assertEqual(self.rows(2), ["[" + first, "是在不改动各国国内法的前提下，"])
@@ -150,19 +201,40 @@ class DisplayTests(unittest.TestCase):
 
     def test_pandoc_span_keeps_nested_code_attributes_and_other_links_atomic(self):
         attrs = '{#ref custom-style="a } b"}'
-        source = '[甲 `x y` 乙]' + attrs + ' [ref] [text](url)'
-        items = self.editor.exec_lua("""
+        source = "[甲 `x y` 乙]" + attrs + " [ref] [text](url)"
+        items = self.editor.exec_lua(
+            """
             local items = require('mdwrap.atoms').atomize_mapped(..., {conceal = false})
             return items
-        """, source)
-        self.assertEqual([(item["text"], item["atomic_kind"]) for item in items if item["class"] == "atomic"],
-                         [("`x y`", "code"), (attrs, "attributes"), ("[ref]", "link"), ("[text](url)", "link")])
+        """,
+            source,
+        )
+        self.assertEqual(
+            [
+                (item["text"], item["atomic_kind"])
+                for item in items
+                if item["class"] == "atomic"
+            ],
+            [
+                ("`x y`", "code"),
+                (attrs, "attributes"),
+                ("[ref]", "link"),
+                ("[text](url)", "link"),
+            ],
+        )
 
     def test_mapped_conceal_coordinates(self):
         self.source(["**中文** 后文"])
-        mapped = self.editor.exec_lua("return require('mdwrap.atoms').atomize_mapped('**中文** 后文')")
-        self.assertEqual([item["text"] for item in mapped], ["中", "文", " ", "后", "文"])
-        self.assertEqual([(item["sc"], item["ec"]) for item in mapped], [(0, 5), (5, 10), (10, 11), (11, 14), (14, 17)])
+        mapped = self.editor.exec_lua(
+            "return require('mdwrap.atoms').atomize_mapped('**中文** 后文')"
+        )
+        self.assertEqual(
+            [item["text"] for item in mapped], ["中", "文", " ", "后", "文"]
+        )
+        self.assertEqual(
+            [(item["sc"], item["ec"]) for item in mapped],
+            [(0, 5), (5, 10), (10, 11), (11, 14), (14, 17)],
+        )
         self.assertEqual(sum(item["width"] for item in mapped), 9)
 
     def test_display_wrap_sentence_override_does_not_change_formatter(self):
@@ -174,8 +246,12 @@ class DisplayTests(unittest.TestCase):
             opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence. Last", "sentence."])
-        self.assertFalse(self.editor.exec_lua("return require('mdwrap').options.wrap_sentence"))
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence. Last", "sentence."]
+        )
+        self.assertFalse(
+            self.editor.exec_lua("return require('mdwrap').options.wrap_sentence")
+        )
         self.assertEqual(before, self.snapshot())
 
     def test_display_wrap_sentence_false_overrides_formatter_true(self):
@@ -186,13 +262,19 @@ class DisplayTests(unittest.TestCase):
             opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence.", "Last sentence."])
-        self.assertTrue(self.editor.exec_lua("return require('mdwrap').options.wrap_sentence"))
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence.", "Last sentence."]
+        )
+        self.assertTrue(
+            self.editor.exec_lua("return require('mdwrap').options.wrap_sentence")
+        )
 
     def test_display_wrap_sentence_inherits_formatter_when_omitted(self):
         self.editor.exec_lua("require('mdwrap').setup({wrap_sentence = true})")
         self.render(["First sentence. Second sentence. Last sentence."])
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence. Last", "sentence."])
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence. Last", "sentence."]
+        )
 
     def test_display_wrap_sentence_fills_cjk_rows(self):
         self.editor.ui_try_resize(20, 16)
@@ -203,113 +285,160 @@ class DisplayTests(unittest.TestCase):
             opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        self.assertEqual(self.rows(3), ["这是第一句。这是第二", "句。这是第三句。这是", "第四句。"])
+        self.assertEqual(
+            self.rows(3), ["这是第一句。这是第二", "句。这是第三句。这是", "第四句。"]
+        )
         self.assertEqual(before, self.snapshot())
 
     def test_right_margin_defaults_to_left_columns(self):
-        self.editor.command('setlocal number numberwidth=4')
-        self.render(['中' * 30], width=20, display_options={'wrap_sentence': True})
+        self.editor.command("setlocal number numberwidth=4")
+        self.render(["中" * 30], width=20, display_options={"wrap_sentence": True})
         before = self.snapshot()
-        self.assertEqual(self.rows(5), ['  1 ' + '中' * 6] + ['    ' + '中' * 6] * 4)
+        self.assertEqual(self.rows(5), ["  1 " + "中" * 6] + ["    " + "中" * 6] * 4)
         self.assertEqual(before, self.snapshot())
 
     def test_right_margin_explicit_auto_tracks_custom_statuscolumn(self):
-        self.editor.command('setlocal number numberwidth=4')
+        self.editor.command("setlocal number numberwidth=4")
         self.editor.exec_lua("vim.wo.statuscolumn = '  %l  '")
-        self.render(['中' * 30], width=24, display_options={'right_margin': 'auto', 'wrap_sentence': True})
-        offset = self.editor.exec_lua('return vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff')
+        self.render(
+            ["中" * 30],
+            width=24,
+            display_options={"right_margin": "auto", "wrap_sentence": True},
+        )
+        offset = self.editor.exec_lua(
+            "return vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff"
+        )
         self.assertEqual(offset, 5)
-        self.assertEqual([row[offset:] for row in self.rows(4)], ['中' * 7] * 4)
+        self.assertEqual([row[offset:] for row in self.rows(4)], ["中" * 7] * 4)
 
     def test_right_margin_fixed_zero_and_reconfiguration(self):
-        self.editor.command('setlocal number numberwidth=4')
-        self.render(['中' * 30], width=20, display_options={'right_margin': 2, 'wrap_sentence': True})
-        self.assertEqual([row[4:] for row in self.rows(4)], ['中' * 7] * 4)
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {right_margin = 0, wrap_sentence = true})")
+        self.editor.command("setlocal number numberwidth=4")
+        self.render(
+            ["中" * 30],
+            width=20,
+            display_options={"right_margin": 2, "wrap_sentence": True},
+        )
+        self.assertEqual([row[4:] for row in self.rows(4)], ["中" * 7] * 4)
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {right_margin = 0, wrap_sentence = true})"
+        )
         self.settle()
-        self.assertEqual([row[4:] for row in self.rows(4)], ['中' * 8] * 3 + ['中' * 6])
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {wrap_sentence = true})")
+        self.assertEqual([row[4:] for row in self.rows(4)], ["中" * 8] * 3 + ["中" * 6])
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {wrap_sentence = true})"
+        )
         self.settle()
-        self.assertEqual([row[4:] for row in self.rows(5)], ['中' * 6] * 5)
+        self.assertEqual([row[4:] for row in self.rows(5)], ["中" * 6] * 5)
 
     def test_right_margin_with_max_width_and_list_indent(self):
-        self.render(['- ' + '中' * 18], width=40, display_options={
-            'right_margin': 10, 'max_width': 20, 'wrap_sentence': True,
-        })
-        self.assertEqual(self.rows(2), ['- ' + '中' * 9, '  ' + '中' * 9])
+        self.render(
+            ["- " + "中" * 18],
+            width=40,
+            display_options={
+                "right_margin": 10,
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
+        self.assertEqual(self.rows(2), ["- " + "中" * 9, "  " + "中" * 9])
         self.editor.ui_try_resize(28, 16)
         self.settle()
-        self.assertEqual(self.rows(3), ['- ' + '中' * 8, '  ' + '中' * 8, '  ' + '中' * 2])
+        self.assertEqual(
+            self.rows(3), ["- " + "中" * 8, "  " + "中" * 8, "  " + "中" * 2]
+        )
 
     def test_right_margin_exhaustion_clears_old_marks_and_recovers(self):
-        self.render(['中' * 30], width=32, display_options={'right_margin': 16, 'wrap_sentence': True})
+        self.render(
+            ["中" * 30],
+            width=32,
+            display_options={"right_margin": 16, "wrap_sentence": True},
+        )
         self.assertTrue(self.marks())
         self.editor.ui_try_resize(16, 16)
         self.settle()
         self.assertFalse(self.marks())
         self.editor.ui_try_resize(32, 16)
         self.settle()
-        self.assertEqual(self.rows(4), ['中' * 8] * 3 + ['中' * 6])
+        self.assertEqual(self.rows(4), ["中" * 8] * 3 + ["中" * 6])
 
     def test_right_margin_rejects_invalid_values_without_replacing_options(self):
-        self.render(['中' * 30], width=20, display_options={'right_margin': 8, 'wrap_sentence': True})
-        for value in (-1, 1.5, True, False, '8', 'invalid'):
-            result = self.editor.exec_lua("""
+        self.render(
+            ["中" * 30],
+            width=20,
+            display_options={"right_margin": 8, "wrap_sentence": True},
+        )
+        for value in (-1, 1.5, True, False, "8", "invalid"):
+            result = self.editor.exec_lua(
+                """
                 local ok, message = pcall(require('mdwrap.integrations.render_markdown').extend, {}, {right_margin = ...})
                 return {ok, tostring(message)}
-            """, value)
+            """,
+                value,
+            )
             self.assertFalse(result[0], value)
-            self.assertIn('right_margin must be "auto" or a non-negative integer', result[1])
-        self.assertTrue(self.editor.exec_lua("""
+            self.assertIn(
+                'right_margin must be "auto" or a non-negative integer', result[1]
+            )
+        self.assertTrue(
+            self.editor.exec_lua("""
             for _, value in ipairs({math.huge, -math.huge, 0/0}) do
                 if pcall(require('mdwrap.display').configure, {right_margin = value}) then return false end
             end
             require('mdwrap.display').refresh()
             return true
-        """))
+        """)
+        )
         self.settle()
-        self.assertEqual(self.rows(5), ['中' * 6] * 5)
+        self.assertEqual(self.rows(5), ["中" * 6] * 5)
 
     def test_right_margin_is_independent_per_window(self):
-        self.render(['中' * 50], width=80, display_options={'wrap_sentence': True})
+        self.render(["中" * 50], width=80, display_options={"wrap_sentence": True})
         original = self.editor.current.window.handle
-        self.editor.command('vsplit')
+        self.editor.command("vsplit")
         active = self.editor.current.window.handle
         self.editor.api.win_set_width(active, 30)
-        self.editor.command('setlocal number numberwidth=4')
+        self.editor.command("setlocal number numberwidth=4")
         self.settle()
-        self.assertEqual(self.rows(2, active), ['  1 ' + '中' * 11, '    ' + '中' * 11])
+        self.assertEqual(self.rows(2, active), ["  1 " + "中" * 11, "    " + "中" * 11])
         width = self.editor.api.win_get_width(original)
-        self.assertEqual(self.rows(1, original), ['中' * (width // 2)])
+        self.assertEqual(self.rows(1, original), ["中" * (width // 2)])
 
     def test_right_margin_redraw_tracks_left_columns_with_unchanged_text_width(self):
-        self.render(['中' * 30], width=24, display_options={'wrap_sentence': True})
-        self.assertEqual(self.rows(2), ['中' * 12] * 2)
-        self.editor.command('set eventignore=all')
+        self.render(["中" * 30], width=24, display_options={"wrap_sentence": True})
+        self.assertEqual(self.rows(2), ["中" * 12] * 2)
+        self.editor.command("set eventignore=all")
         try:
             self.editor.ui_try_resize(28, 16)
-            self.editor.command('setlocal number numberwidth=4')
+            self.editor.command("setlocal number numberwidth=4")
             self.settle()
             self.settle()
-            self.assertEqual([row[4:] for row in self.rows(3)], ['中' * 10] * 3)
+            self.assertEqual([row[4:] for row in self.rows(3)], ["中" * 10] * 3)
         finally:
-            self.editor.command('set eventignore=')
+            self.editor.command("set eventignore=")
 
     def test_right_margin_preserves_insert_and_visual_breaks(self):
-        self.editor.command('setlocal number numberwidth=4')
-        self.render(['中' * 30], width=24, display_options={'insert_mode': 'wrap', 'wrap_sentence': True})
+        self.editor.command("setlocal number numberwidth=4")
+        self.render(
+            ["中" * 30],
+            width=24,
+            display_options={"insert_mode": "wrap", "wrap_sentence": True},
+        )
         before = [(mark[1], mark[2]) for mark in self.marks()]
-        for mode in ('i', 'v', 'V', '\x16'):
+        for mode in ("i", "v", "V", "\x16"):
             with self.subTest(mode=mode):
                 self.editor.input(mode)
                 self.settle()
                 self.assertEqual([(mark[1], mark[2]) for mark in self.marks()], before)
-                self.assertEqual([row[4:] for row in self.rows(3)], ['中' * 8] * 3)
-                self.editor.input('\x1bgg0')
+                self.assertEqual([row[4:] for row in self.rows(3)], ["中" * 8] * 3)
+                self.editor.input("\x1bgg0")
                 self.settle()
 
     def test_display_max_width_caps_wide_windows(self):
-        self.render(["中" * 30], width=40, display_options={"max_width": 20, "wrap_sentence": True})
+        self.render(
+            ["中" * 30],
+            width=40,
+            display_options={"max_width": 20, "wrap_sentence": True},
+        )
         before = self.snapshot()
         self.assertEqual(self.rows(3), ["中" * 10] * 3)
         self.editor.ui_try_resize(60, 16)
@@ -321,33 +450,57 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_display_max_width_includes_list_indent(self):
-        self.render(["- " + "中" * 18], width=40, display_options={"max_width": 20, "wrap_sentence": True})
+        self.render(
+            ["- " + "中" * 18],
+            width=40,
+            display_options={"max_width": 20, "wrap_sentence": True},
+        )
         self.assertEqual(self.rows(2), ["- " + "中" * 9, "  " + "中" * 9])
 
     def test_display_max_width_120_in_large_window(self):
-        self.render(["中" * 150], width=180, display_options={"max_width": 120, "wrap_sentence": True})
+        self.render(
+            ["中" * 150],
+            width=180,
+            display_options={"max_width": 120, "wrap_sentence": True},
+        )
         self.assertEqual(self.rows(3), ["中" * 60] * 2 + ["中" * 30])
 
     def test_display_max_width_respects_number_column_in_narrow_window(self):
-        self.render(["中" * 30], width=20, display_options={"max_width": 20, "wrap_sentence": True, "right_margin": 0})
+        self.render(
+            ["中" * 30],
+            width=20,
+            display_options={"max_width": 20, "wrap_sentence": True, "right_margin": 0},
+        )
         self.editor.command("setlocal number numberwidth=4")
         self.settle()
-        self.assertEqual(self.rows(4), ["  1 " + "中" * 8] + ["    " + "中" * 8] * 2 + ["    " + "中" * 6])
+        self.assertEqual(
+            self.rows(4),
+            ["  1 " + "中" * 8] + ["    " + "中" * 8] * 2 + ["    " + "中" * 6],
+        )
 
     def test_display_max_width_can_be_removed_without_rewrapping_callbacks(self):
-        self.render(["中" * 30], width=40, display_options={"max_width": 20, "wrap_sentence": True})
+        self.render(
+            ["中" * 30],
+            width=40,
+            display_options={"max_width": 20, "wrap_sentence": True},
+        )
         self.assertEqual(self.rows(3), ["中" * 10] * 3)
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {wrap_sentence = true})")
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {wrap_sentence = true})"
+        )
         self.settle()
         self.assertEqual(self.rows(2), ["中" * 20, "中" * 10])
 
     def test_display_max_width_rejects_invalid_values(self):
         for width in (0, -1, 2.5, "20", False):
-            result = self.editor.exec_lua("""
+            result = self.editor.exec_lua(
+                """
                 local width = ...
                 local ok, message = pcall(require('mdwrap.integrations.render_markdown').extend, {}, {max_width = width})
                 return {ok, tostring(message)}
-            """, width)
+            """,
+                width,
+            )
             self.assertFalse(result[0], width)
             self.assertIn("max_width must be a positive integer", result[1])
         self.assertFalse(self.option("wrap"))
@@ -360,10 +513,16 @@ class DisplayTests(unittest.TestCase):
             opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence. Last", "sentence."])
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend({})")
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence. Last", "sentence."]
+        )
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend({})"
+        )
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence.", "Last sentence."]
+        )
 
     def test_display_options_can_refresh_without_duplicate_callbacks(self):
         self.source(["First sentence. Second sentence. Last sentence."])
@@ -375,13 +534,21 @@ class DisplayTests(unittest.TestCase):
             _G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence.", "Last sentence."])
-        self.assertTrue(self.editor.exec_lua("""
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence.", "Last sentence."]
+        )
+        self.assertTrue(
+            self.editor.exec_lua("""
             return require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {wrap_sentence = true}) == _G.render_opts
-        """))
+        """)
+        )
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence. Last", "sentence."])
-        self.editor.exec_lua("_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})")
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence. Last", "sentence."]
+        )
+        self.editor.exec_lua(
+            "_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})"
+        )
         self.settle()
         self.assertEqual(self.editor.exec_lua("return _G.render_count"), 2)
 
@@ -389,11 +556,97 @@ class DisplayTests(unittest.TestCase):
         self.render(["**中文句子。** 后面的句子。最后一句。"], width=20)
         self.assertEqual(self.rows(3), ["中文句子。", "后面的句子。", "最后一句。"])
 
+    def test_multiple_paragraphs_keep_concealed_citation_keys_together(self):
+        first = "First paragraph stays on its planned screen rows before the concealed paragraph."
+        second = "**Concealed paragraph** with @smith2020 and @lee2024 citations keeps every citation key intact while wrapping."
+        self.render(
+            [first, "", second], width=40, display_options={"wrap_sentence": True}
+        )
+        rows = self.rows(7)
+        self.assertEqual(
+            rows,
+            [
+                "First paragraph stays on its planned",
+                "screen rows before the concealed",
+                "paragraph.",
+                "",
+                "Concealed paragraph with @smith2020 and",
+                "@lee2024 citations keeps every citation",
+                "key intact while wrapping.",
+            ],
+        )
+        self.assertEqual(self.editor.current.buffer[:], [first, "", second])
+
+    def test_synthetic_footnote_combines_conceal_and_inline_virt_text(self):
+        source = "Footnote wrapping stays aligned[^1] after concealed markup and inline text."
+        self.render([source], width=24, display_options={"wrap_sentence": True})
+        self.editor.exec_lua(
+            """
+            local source = ...
+            local first, last = source:find('[^1]', 1, true)
+            local namespace = vim.api.nvim_create_namespace('display-footnote-test')
+            vim.api.nvim_buf_set_extmark(0, namespace, 0, first - 1, {
+                end_col = last, conceal = '',
+                virt_text = {{'[1]'}}, virt_text_pos = 'inline',
+            })
+            require('mdwrap.display').refresh()
+        """,
+            source,
+        )
+        self.settle()
+        self.assertEqual(
+            self.rows(4),
+            [
+                "Footnote wrapping stays",
+                "aligned[1] after",
+                "concealed markup and",
+                "inline text.",
+            ],
+        )
+        self.assertEqual(self.editor.current.buffer[:], [source])
+
+    def test_overlapping_query_and_extmark_conceal_are_deducted_once(self):
+        source = "**中文句子。** 后面的句子。最后一句。"
+        self.render([source], width=20)
+        self.editor.exec_lua("""
+            local namespace = vim.api.nvim_create_namespace('display-overlap-test')
+            vim.api.nvim_buf_set_extmark(0, namespace, 0, 0, {end_col = 2, conceal = ''})
+            vim.api.nvim_buf_set_extmark(0, namespace, 0, 17, {end_col = 19, conceal = ''})
+            require('mdwrap.display').refresh()
+        """)
+        self.settle()
+        self.assertEqual(self.rows(3), ["中文句子。", "后面的句子。", "最后一句。"])
+        self.assertEqual(self.editor.current.buffer[:], [source])
+
+    def test_list_prefix_combines_conceal_and_inline_icon(self):
+        source = "- First sentence. Second sentence. Last sentence."
+        self.render([source], width=30)
+        self.editor.exec_lua("""
+            local namespace = vim.api.nvim_create_namespace('display-prefix-test')
+            vim.api.nvim_buf_set_extmark(0, namespace, 0, 0, {
+                end_col = 1, conceal = '',
+                virt_text = {{'● '}}, virt_text_pos = 'inline',
+            })
+            require('mdwrap.display').refresh()
+        """)
+        self.settle()
+        self.assertEqual(
+            self.rows(3),
+            [
+                "●  First sentence.",
+                "   Second sentence.",
+                "   Last sentence.",
+            ],
+        )
+        self.assertEqual(self.editor.current.buffer[:], [source])
+
     def test_break_before_query_concealed_bold_keeps_display_plan(self):
         self.render(["First sentence. **Second sentence.** Last sentence."], width=24)
         before = self.snapshot()
         self.assertTrue(self.marks())
-        self.assertEqual(self.rows(3), ["First sentence.", "Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(3), ["First sentence.", "Second sentence.", "Last sentence."]
+        )
         self.settle()
         self.assertEqual(before, self.snapshot())
 
@@ -410,7 +663,9 @@ class DisplayTests(unittest.TestCase):
         """)
         self.settle()
         self.assertTrue(self.marks())
-        self.assertEqual(self.rows(3), ["First sentence.", "Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(3), ["First sentence.", "Second sentence.", "Last sentence."]
+        )
 
     def test_visible_gap_bytes_still_use_native_wrap(self):
         self.source(["First sentence. **Second sentence.** Last sentence."])
@@ -439,29 +694,52 @@ class DisplayTests(unittest.TestCase):
 
     def test_list_hanging_indent(self):
         self.render(["- First sentence. Second sentence. Last sentence."], width=30)
-        self.assertEqual(self.rows(3), ["- First sentence.", "  Second sentence.", "  Last sentence."])
+        self.assertEqual(
+            self.rows(3),
+            ["- First sentence.", "  Second sentence.", "  Last sentence."],
+        )
 
     def test_list_physical_continuation_keeps_hanging_indent(self):
         for marker, indentation in (("- ", "  "), ("1. ", "   "), ("  - ", "    ")):
             with self.subTest(marker=marker):
-                lines = [marker + "one", indentation + "First sentence. Second sentence. Last sentence."]
+                lines = [
+                    marker + "one",
+                    indentation + "First sentence. Second sentence. Last sentence.",
+                ]
                 self.render(lines, width=30)
                 before = self.snapshot()
-                self.assertEqual(self.rows(4), [
-                    marker + "one", indentation + "First sentence.",
-                    indentation + "Second sentence.", indentation + "Last sentence.",
-                ])
+                self.assertEqual(
+                    self.rows(4),
+                    [
+                        marker + "one",
+                        indentation + "First sentence.",
+                        indentation + "Second sentence.",
+                        indentation + "Last sentence.",
+                    ],
+                )
                 self.settle()
                 self.assertEqual(before, self.snapshot())
 
     def test_lazy_list_continuation_keeps_hanging_indent(self):
-        self.render(["- one", "First sentence. Second sentence. Last sentence."], width=30)
-        self.assertEqual(self.rows(4), [
-            "- one", "First sentence.", "  Second sentence.", "  Last sentence.",
-        ])
+        self.render(
+            ["- one", "First sentence. Second sentence. Last sentence."], width=30
+        )
+        self.assertEqual(
+            self.rows(4),
+            [
+                "- one",
+                "First sentence.",
+                "  Second sentence.",
+                "  Last sentence.",
+            ],
+        )
 
     def test_list_continuation_fill_reserves_initial_source_indent(self):
-        self.render(["- one", "  " + "中" * 28], width=20, display_options={"wrap_sentence": True})
+        self.render(
+            ["- one", "  " + "中" * 28],
+            width=20,
+            display_options={"wrap_sentence": True},
+        )
         self.assertEqual(self.rows(5), ["- one"] + ["  " + "中" * 9] * 3 + ["  中"])
 
     def test_conceal_replacement_is_hidden_at_level_three(self):
@@ -472,20 +750,29 @@ class DisplayTests(unittest.TestCase):
             require('mdwrap.display').refresh()
         """)
         self.settle()
-        self.assertEqual(self.rows(3), [" First sentence.", " Second sentence.", " Last sentence."])
+        self.assertEqual(
+            self.rows(3), [" First sentence.", " Second sentence.", " Last sentence."]
+        )
 
     def test_number_column_reduces_available_width(self):
         self.editor.command("setlocal number numberwidth=4")
         self.render(["First sentence. Second sentence. Last sentence."], width=34)
-        self.assertEqual([row[4:] for row in self.rows(3)], [
-            "First sentence.", "Second sentence.", "Last sentence.",
-        ])
+        self.assertEqual(
+            [row[4:] for row in self.rows(3)],
+            [
+                "First sentence.",
+                "Second sentence.",
+                "Last sentence.",
+            ],
+        )
 
     def test_automatic_sign_column_refreshes_without_other_events(self):
         self.editor.command("setlocal signcolumn=auto")
         self.render(["First sentence. Second sentence. Last sentence."], width=34)
         before = self.snapshot()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence.", "Last sentence."]
+        )
         self.editor.exec_lua("""
             _G.sign_namespace = vim.api.nvim_create_namespace('display-sign-test')
             vim.defer_fn(function()
@@ -494,7 +781,10 @@ class DisplayTests(unittest.TestCase):
         """)
         self.settle()
         self.settle()
-        self.assertEqual(self.rows(3), ["! First sentence.", "  Second sentence.", "  Last sentence."])
+        self.assertEqual(
+            self.rows(3),
+            ["! First sentence.", "  Second sentence.", "  Last sentence."],
+        )
         self.editor.exec_lua("""
             vim.defer_fn(function()
                 vim.api.nvim_buf_clear_namespace(0, _G.sign_namespace, 0, -1)
@@ -502,7 +792,9 @@ class DisplayTests(unittest.TestCase):
         """)
         self.settle()
         self.settle()
-        self.assertEqual(self.rows(2), ["First sentence. Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(2), ["First sentence. Second sentence.", "Last sentence."]
+        )
         self.assertEqual(before, self.snapshot())
 
     def test_stable_redraw_does_not_replan(self):
@@ -531,14 +823,26 @@ class DisplayTests(unittest.TestCase):
     def test_physical_newlines_and_non_content_blocks(self):
         lines = [
             "First sentence. Second sentence. Last sentence.",
-            "Another sentence. Final sentence.", "", "```", "x" * 80, "```", "",
-            "<!-- mdwrap-ignore-line -->", "First sentence. Second sentence. Last sentence.",
+            "Another sentence. Final sentence.",
+            "",
+            "```",
+            "x" * 80,
+            "```",
+            "",
+            "<!-- mdwrap-ignore-line -->",
+            "First sentence. Second sentence. Last sentence.",
         ]
         self.render(lines, width=30)
-        self.assertEqual(self.rows(5), [
-            "First sentence.", "Second sentence.", "Last sentence.",
-            "Another sentence.", "Final sentence.",
-        ])
+        self.assertEqual(
+            self.rows(5),
+            [
+                "First sentence.",
+                "Second sentence.",
+                "Last sentence.",
+                "Another sentence.",
+                "Final sentence.",
+            ],
+        )
         self.assertEqual(self.editor.current.buffer[:], lines)
         self.assertTrue(all(mark[1] < 2 for mark in self.marks()))
 
@@ -551,9 +855,13 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(self.marks())
         self.assertTrue(all(mark[1] >= 40 for mark in self.marks()))
         self.assertEqual(before, self.snapshot())
-        self.editor.api.buf_set_lines(0, 49, 50, False, ["New sentence. Another sentence. Final sentence."])
+        self.editor.api.buf_set_lines(
+            0, 49, 50, False, ["New sentence. Another sentence. Final sentence."]
+        )
         self.settle()
-        self.assertEqual(self.rows(3), ["New sentence.", "Another sentence.", "Final sentence."])
+        self.assertEqual(
+            self.rows(3), ["New sentence.", "Another sentence.", "Final sentence."]
+        )
         self.editor.command("enew!")
         self.settle()
         self.assertFalse(self.option("wrap"))
@@ -563,7 +871,9 @@ class DisplayTests(unittest.TestCase):
 
     def test_full_row_reserves_original_boundary_space(self):
         self.render(["First sentence. Second sentence. Last sentence."], width=32)
-        self.assertEqual(self.rows(2), ["First sentence.", "Second sentence. Last sentence."])
+        self.assertEqual(
+            self.rows(2), ["First sentence.", "Second sentence. Last sentence."]
+        )
 
     def test_independent_windows_and_resize(self):
         self.render(["First sentence. Second sentence. Last sentence."], width=80)
@@ -572,14 +882,23 @@ class DisplayTests(unittest.TestCase):
         narrow = self.editor.current.window.handle
         self.editor.api.win_set_width(narrow, 30)
         self.settle()
-        self.assertEqual(self.rows(3, narrow), ["First sentence.", "Second sentence.", "Last sentence."])
-        self.assertEqual(self.rows(1, original), ["First sentence. Second sentence. Last sentence."])
+        self.assertEqual(
+            self.rows(3, narrow),
+            ["First sentence.", "Second sentence.", "Last sentence."],
+        )
+        self.assertEqual(
+            self.rows(1, original), ["First sentence. Second sentence. Last sentence."]
+        )
         self.editor.api.win_set_width(narrow, 40)
         self.settle()
-        self.assertEqual(self.rows(2, narrow), ["First sentence. Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(2, narrow), ["First sentence. Second sentence.", "Last sentence."]
+        )
         self.editor.command("close")
         self.settle()
-        self.assertEqual(self.rows(1), ["First sentence. Second sentence. Last sentence."])
+        self.assertEqual(
+            self.rows(1), ["First sentence. Second sentence. Last sentence."]
+        )
 
     def test_external_marks_are_measured_in_their_own_window(self):
         self.render(["First sentence. Second sentence. Last sentence."], width=80)
@@ -587,16 +906,25 @@ class DisplayTests(unittest.TestCase):
         self.editor.command("vsplit")
         narrow = self.editor.current.window.handle
         self.editor.api.win_set_width(narrow, 30)
-        self.editor.exec_lua("""
+        self.editor.exec_lua(
+            """
             local window = ...
             local namespace = vim.api.nvim_create_namespace('display-test')
             vim.api.nvim__ns_set(namespace, {wins = {window}})
             vim.api.nvim_buf_set_extmark(0, namespace, 0, 0, {virt_text = {{'ICON '}}, virt_text_pos = 'inline'})
             require('mdwrap.display').refresh()
-        """, original)
+        """,
+            original,
+        )
         self.settle()
-        self.assertEqual(self.rows(3, narrow), ["First sentence.", "Second sentence.", "Last sentence."])
-        self.assertEqual(self.rows(2, original), ["ICON First sentence. Second sentence.", "Last sentence."])
+        self.assertEqual(
+            self.rows(3, narrow),
+            ["First sentence.", "Second sentence.", "Last sentence."],
+        )
+        self.assertEqual(
+            self.rows(2, original),
+            ["ICON First sentence. Second sentence.", "Last sentence."],
+        )
 
     def test_new_split_does_not_retain_inherited_managed_options(self):
         self.render(["First sentence. Second sentence. Last sentence."], width=80)
@@ -619,8 +947,11 @@ class DisplayTests(unittest.TestCase):
         screen = self.rows(5)
         before = self.snapshot()
         self.assertTrue(self.marks())
-        for key, text, finish in ((":", "let g:cmdline_test = 1", "\r"),
-                                  ("/", "Second", "\x1b"), ("?", "First", "\r")):
+        for key, text, finish in (
+            (":", "let g:cmdline_test = 1", "\r"),
+            ("/", "Second", "\x1b"),
+            ("?", "First", "\r"),
+        ):
             with self.subTest(key=key):
                 for keys in (key, text):
                     self.editor.input(keys)
@@ -694,9 +1025,13 @@ class DisplayTests(unittest.TestCase):
 
     def test_visual_range_measures_revealed_syntax_in_every_selected_row(self):
         line = "中" * 8 + "**粗**" + "中" * 20
-        self.render([line, "", line, "", line], display_options={
-            "max_width": 20, "wrap_sentence": True,
-        })
+        self.render(
+            [line, "", line, "", line],
+            display_options={
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         before = self.snapshot()
         original = [(mark[1], mark[2]) for mark in self.marks()]
         self.editor.exec_lua("""
@@ -711,14 +1046,22 @@ class DisplayTests(unittest.TestCase):
         self.editor.input("vjj")
         self.settle()
         self.assertEqual([(mark[1], mark[2]) for mark in self.marks()], original)
-        self.assertEqual(self.editor.exec_lua("return {_G.conceal_rows[1], _G.conceal_rows[3], _G.conceal_rows[5]}"),
-                         [False, False, True])
+        self.assertEqual(
+            self.editor.exec_lua(
+                "return {_G.conceal_rows[1], _G.conceal_rows[3], _G.conceal_rows[5]}"
+            ),
+            [False, False, True],
+        )
         self.assertIn("*", self.rows(7)[0])
         self.assertIn("*", self.rows(7)[4])
         self.editor.input("kk")
         self.settle()
-        self.assertEqual(self.editor.exec_lua("return {_G.conceal_rows[1], _G.conceal_rows[3], _G.conceal_rows[5]}"),
-                         [False, True, True])
+        self.assertEqual(
+            self.editor.exec_lua(
+                "return {_G.conceal_rows[1], _G.conceal_rows[3], _G.conceal_rows[5]}"
+            ),
+            [False, True, True],
+        )
         self.editor.command("setlocal concealcursor=nv")
         self.settle()
         self.assertNotIn("*", "".join(self.rows(11)))
@@ -726,7 +1069,9 @@ class DisplayTests(unittest.TestCase):
 
     def test_visual_selection_does_not_release_other_windows(self):
         line = "中" * 8 + "**粗**" + "中" * 20
-        self.render([line], width=90, display_options={"max_width": 20, "wrap_sentence": True})
+        self.render(
+            [line], width=90, display_options={"max_width": 20, "wrap_sentence": True}
+        )
         original = self.editor.current.window.handle
         self.editor.command("vsplit")
         active = self.editor.current.window.handle
@@ -740,7 +1085,9 @@ class DisplayTests(unittest.TestCase):
                 self.settle()
                 self.assertEqual(self.marks(original), inactive_marks)
                 self.assertIn("*", "".join(self.rows(5, original)))
-                self.assertEqual([mark[2] for mark in self.marks(active)], active_columns)
+                self.assertEqual(
+                    [mark[2] for mark in self.marks(active)], active_columns
+                )
                 self.assertIn("*", "".join(self.rows(5, active)))
                 self.assertTrue(self.editor.api.win_get_option(original, "wrap"))
                 self.editor.input("\x1b")
@@ -796,7 +1143,9 @@ class DisplayTests(unittest.TestCase):
         self.editor.current.window.cursor = (1, 16)
         self.editor.input("i\r")
         self.settle()
-        self.assertEqual(self.editor.current.buffer[:], [line[:16], line[16:], "", line])
+        self.assertEqual(
+            self.editor.current.buffer[:], [line[:16], line[16:], "", line]
+        )
         self.assertEqual(self.editor.current.window.cursor, (2, 0))
         self.assertEqual({mark[1] for mark in self.marks()}, {3})
         self.editor.input("\x08")
@@ -807,9 +1156,13 @@ class DisplayTests(unittest.TestCase):
 
     def test_insert_wrap_preserves_native_fallback_for_unsafe_rows(self):
         line = "First sentence.\tSecond sentence. Last sentence."
-        self.render([line, "", line.replace("\t", " ")], display_options={
-            "insert_mode": "wrap", "max_width": 24,
-        })
+        self.render(
+            [line, "", line.replace("\t", " ")],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 24,
+            },
+        )
         before = self.snapshot()
         self.editor.input("i")
         self.settle()
@@ -819,7 +1172,14 @@ class DisplayTests(unittest.TestCase):
 
     def test_insert_wrap_keeps_current_row_and_recomputes_real_edits(self):
         line = "中" * 30
-        self.render([line], display_options={"insert_mode": "wrap", "max_width": 20, "wrap_sentence": True})
+        self.render(
+            [line],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         self.editor.funcs.setreg("a", "unchanged")
         self.editor.command("set backspace=indent,eol,start")
         self.editor.current.window.cursor = (1, 30)
@@ -831,7 +1191,10 @@ class DisplayTests(unittest.TestCase):
         self.settle()
         self.assertEqual(self.editor.current.buffer[:], ["中" * 10 + "新" + "中" * 20])
         self.assertEqual(self.editor.current.window.cursor, (1, 33))
-        self.assertEqual(self.editor.exec_lua("return {vim.fn.screenrow(), vim.fn.screencol()}"), [2, 3])
+        self.assertEqual(
+            self.editor.exec_lua("return {vim.fn.screenrow(), vim.fn.screencol()}"),
+            [2, 3],
+        )
         self.assertTrue(self.marks())
         self.editor.input("\x08")
         self.settle()
@@ -856,9 +1219,14 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(self.editor.exec_lua("return _G.display_messages"), [])
 
     def test_insert_wrap_preserves_breaks_when_syntax_becomes_visible(self):
-        self.render(["中" * 8 + "**粗**" + "中" * 20], display_options={
-            "insert_mode": "wrap", "max_width": 20, "wrap_sentence": True,
-        })
+        self.render(
+            ["中" * 8 + "**粗**" + "中" * 20],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         concealed = self.rows(5)
         columns = [mark[2] for mark in self.marks()]
         before = self.snapshot()
@@ -869,7 +1237,9 @@ class DisplayTests(unittest.TestCase):
         self.assertIn("*", "".join(visible))
         self.assertEqual([mark[2] for mark in self.marks()], columns)
         for _ in range(3):
-            self.editor.exec_lua("_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf()})")
+            self.editor.exec_lua(
+                "_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf()})"
+            )
             self.settle()
             self.assertEqual([mark[2] for mark in self.marks()], columns)
         self.assertEqual(before, self.snapshot())
@@ -888,9 +1258,14 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(self.rows(5), concealed)
 
     def test_insert_wrap_replans_after_text_geometry_and_config_changes(self):
-        self.render(["中" * 8 + "**粗**" + "中" * 20], display_options={
-            "insert_mode": "wrap", "max_width": 20, "wrap_sentence": True,
-        })
+        self.render(
+            ["中" * 8 + "**粗**" + "中" * 20],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         original = [mark[2] for mark in self.marks()]
         self.editor.input("i")
         self.settle()
@@ -903,21 +1278,32 @@ class DisplayTests(unittest.TestCase):
         self.settle()
         resized = [mark[2] for mark in self.marks()]
         self.assertNotEqual(resized, edited)
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend({}, {insert_mode = 'wrap', max_width = 12})")
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend({}, {insert_mode = 'wrap', max_width = 12})"
+        )
         self.settle()
         configured = self.marks()
         self.assertNotEqual([mark[2] for mark in configured], resized)
         self.editor.command("MdwrapDisplay disable")
         self.editor.command("MdwrapDisplay enable")
         self.settle()
-        self.assertEqual([mark[2:] for mark in self.marks()], [mark[2:] for mark in configured])
-        self.assertEqual(self.editor.current.buffer[:], ["新" + "中" * 8 + "**粗**" + "中" * 20])
+        self.assertEqual(
+            [mark[2:] for mark in self.marks()], [mark[2:] for mark in configured]
+        )
+        self.assertEqual(
+            self.editor.current.buffer[:], ["新" + "中" * 8 + "**粗**" + "中" * 20]
+        )
         self.assertEqual(self.editor.exec_lua("return _G.display_messages"), [])
 
     def test_insert_wrap_preserves_breaks_that_previously_needed_no_padding(self):
-        self.render(["中" * 20], width=20, display_options={
-            "insert_mode": "wrap", "wrap_sentence": True,
-        })
+        self.render(
+            ["中" * 20],
+            width=20,
+            display_options={
+                "insert_mode": "wrap",
+                "wrap_sentence": True,
+            },
+        )
         self.editor.exec_lua("""
             _G.inline_namespace = vim.api.nvim_create_namespace('inline-test')
             vim.api.nvim_buf_set_extmark(0, _G.inline_namespace, 0, 0,
@@ -938,9 +1324,14 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(self.editor.current.buffer[:], ["中" * 20])
 
     def test_insert_wrap_replans_when_preserved_breaks_no_longer_fit(self):
-        self.render(["中" * 8 + "**粗**" + "中" * 20], display_options={
-            "insert_mode": "wrap", "max_width": 20, "wrap_sentence": True,
-        })
+        self.render(
+            ["中" * 8 + "**粗**" + "中" * 20],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         original = [mark[2] for mark in self.marks()]
         self.editor.input("i")
         self.settle()
@@ -963,9 +1354,14 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(self.editor.exec_lua("return _G.display_messages"), [])
 
     def test_insert_wrap_recomputes_list_indent_when_prefix_icon_disappears(self):
-        self.render(["- " + "中" * 25], display_options={
-            "insert_mode": "wrap", "max_width": 20, "wrap_sentence": True,
-        })
+        self.render(
+            ["- " + "中" * 25],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         self.editor.exec_lua("""
             _G.inline_namespace = vim.api.nvim_create_namespace('inline-test')
             vim.api.nvim_buf_set_extmark(0, _G.inline_namespace, 0, 0,
@@ -985,9 +1381,15 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(self.rows(2), ["- " + "中" * 8, "  " + "中" * 8])
 
     def test_insert_wrap_inactive_window_keeps_concealed_widths(self):
-        self.render(["中" * 8 + "**粗**" + "中" * 20], width=90, display_options={
-            "insert_mode": "wrap", "max_width": 20, "wrap_sentence": True,
-        })
+        self.render(
+            ["中" * 8 + "**粗**" + "中" * 20],
+            width=90,
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 20,
+                "wrap_sentence": True,
+            },
+        )
         original = self.editor.current.window.handle
         self.editor.command("vsplit")
         active = self.editor.current.window.handle
@@ -1005,40 +1407,58 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(self.marks(original))
 
     def test_insert_policy_can_change_and_reset_without_reconfiguring_renderer(self):
-        self.render(["中" * 30], display_options={"insert_mode": "wrap", "max_width": 20})
+        self.render(
+            ["中" * 30], display_options={"insert_mode": "wrap", "max_width": 20}
+        )
         self.editor.input("i")
         self.settle()
         self.assertTrue(self.marks())
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {insert_mode = 'native'})")
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend(_G.render_opts, {insert_mode = 'native'})"
+        )
         self.settle()
         self.assertFalse(self.marks())
         self.assertTrue(self.option("wrap"))
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend({}, {insert_mode = 'wrap', max_width = 20})")
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend({}, {insert_mode = 'wrap', max_width = 20})"
+        )
         self.settle()
         self.assertTrue(self.marks())
-        self.editor.exec_lua("require('mdwrap.integrations.render_markdown').extend({})")
+        self.editor.exec_lua(
+            "require('mdwrap.integrations.render_markdown').extend({})"
+        )
         self.settle()
         self.assertFalse(self.marks())
 
     def test_insert_policy_rejects_invalid_values_without_changing_configuration(self):
-        self.render(["中" * 30], display_options={"insert_mode": "wrap", "max_width": 20})
+        self.render(
+            ["中" * 30], display_options={"insert_mode": "wrap", "max_width": 20}
+        )
         self.editor.input("i")
         self.settle()
         for policy in (False, True, 0, "", "all", {}):
-            result = self.editor.exec_lua("""
+            result = self.editor.exec_lua(
+                """
                 local policy = ...
                 local ok, message = pcall(require('mdwrap.integrations.render_markdown').extend, {}, {insert_mode = policy})
                 return {ok, tostring(message)}
-            """, policy)
+            """,
+                policy,
+            )
             self.assertFalse(result[0], policy)
             self.assertIn('insert_mode must be "native" or "wrap"', result[1])
             self.settle()
             self.assertTrue(self.marks())
 
     def test_insert_completion_changes_refresh_without_cursor_event(self):
-        self.render(["one two three four five six seven eight nine ten eleven twelve"], display_options={
-            "insert_mode": "wrap", "max_width": 24, "wrap_sentence": True,
-        })
+        self.render(
+            ["one two three four five six seven eight nine ten eleven twelve"],
+            display_options={
+                "insert_mode": "wrap",
+                "max_width": 24,
+                "wrap_sentence": True,
+            },
+        )
         self.editor.command("set completeopt=menuone,noinsert,noselect")
         self.editor.current.window.cursor = (1, 3)
         self.editor.input("i")
@@ -1093,11 +1513,15 @@ class DisplayTests(unittest.TestCase):
         self.editor.input("i")
         self.settle()
         self.assertTrue(self.marks())
-        self.editor.exec_lua("_G.render_opts.on.clear({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})")
+        self.editor.exec_lua(
+            "_G.render_opts.on.clear({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})"
+        )
         self.settle()
         self.assertFalse(self.marks())
         self.assertFalse(self.option("wrap"))
-        self.editor.exec_lua("_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})")
+        self.editor.exec_lua(
+            "_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})"
+        )
         self.settle()
         self.assertTrue(self.marks())
         self.editor.command("MdwrapDisplay disable")
@@ -1113,7 +1537,9 @@ class DisplayTests(unittest.TestCase):
         self.editor.command("MdwrapDisplay")
         self.settle()
         self.assertTrue(self.marks())
-        self.editor.exec_lua("_G.render_opts.on.clear({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})")
+        self.editor.exec_lua(
+            "_G.render_opts.on.clear({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})"
+        )
         self.settle()
         self.assertFalse(self.marks())
         self.assertFalse(self.option("wrap"))
@@ -1128,13 +1554,17 @@ class DisplayTests(unittest.TestCase):
     def test_enable_before_first_render_waits_for_callback(self):
         self.source(["First sentence. Second sentence. Last sentence."])
         before = self.snapshot()
-        self.editor.exec_lua("_G.render_opts = require('mdwrap.integrations.render_markdown').extend({})")
+        self.editor.exec_lua(
+            "_G.render_opts = require('mdwrap.integrations.render_markdown').extend({})"
+        )
         self.editor.command("MdwrapDisplay enable")
         self.settle()
         self.assertEqual(self.editor.exec_lua("return _G.display_messages"), [])
         self.assertFalse(self.marks())
         self.assertFalse(self.option("wrap"))
-        self.editor.exec_lua("_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})")
+        self.editor.exec_lua(
+            "_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})"
+        )
         self.settle()
         self.assertTrue(self.marks())
         self.assertTrue(self.option("wrap"))
@@ -1142,9 +1572,13 @@ class DisplayTests(unittest.TestCase):
 
     def test_disable_before_first_render_survives_callback(self):
         self.source(["First sentence. Second sentence. Last sentence."])
-        self.editor.exec_lua("_G.render_opts = require('mdwrap.integrations.render_markdown').extend({})")
+        self.editor.exec_lua(
+            "_G.render_opts = require('mdwrap.integrations.render_markdown').extend({})"
+        )
         self.editor.command("MdwrapDisplay disable")
-        self.editor.exec_lua("_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})")
+        self.editor.exec_lua(
+            "_G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})"
+        )
         self.settle()
         self.assertEqual(self.editor.exec_lua("return _G.display_messages"), [])
         self.assertFalse(self.marks())
@@ -1163,7 +1597,9 @@ class DisplayTests(unittest.TestCase):
 
     def test_explicit_managed_values_survive_disable(self):
         self.render(["First sentence. Second sentence. Last sentence."])
-        self.editor.command("setlocal wrap nolinebreak nobreakindent nolist showbreak=NONE")
+        self.editor.command(
+            "setlocal wrap nolinebreak nobreakindent nolist showbreak=NONE"
+        )
         self.settle()
         self.editor.command("MdwrapDisplay disable")
         self.settle()
@@ -1175,7 +1611,9 @@ class DisplayTests(unittest.TestCase):
 
     def test_global_only_option_changes_do_not_replace_saved_local_values(self):
         self.render(["First sentence. Second sentence. Last sentence."])
-        self.editor.command("setglobal wrap nolinebreak nobreakindent nolist showbreak=NONE")
+        self.editor.command(
+            "setglobal wrap nolinebreak nobreakindent nolist showbreak=NONE"
+        )
         self.settle()
         self.editor.command("MdwrapDisplay disable")
         self.settle()
@@ -1183,18 +1621,27 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(self.option("linebreak"))
         self.assertTrue(self.option("breakindent"))
         self.assertTrue(self.option("list"))
-        self.assertEqual(self.editor.api.get_option_value("showbreak", {"scope": "local", "win": 0}), "")
+        self.assertEqual(
+            self.editor.api.get_option_value("showbreak", {"scope": "local", "win": 0}),
+            "",
+        )
 
     def test_explicit_option_changes_are_saved_in_the_target_window(self):
         self.render(["First sentence. Second sentence. Last sentence."], width=80)
         original = self.editor.current.window.handle
         self.editor.command("vsplit")
         self.settle()
-        self.editor.api.set_option_value("wrap", True, {"win": original, "scope": "local"})
+        self.editor.api.set_option_value(
+            "wrap", True, {"win": original, "scope": "local"}
+        )
         self.settle()
         self.editor.command("MdwrapDisplay disable")
         self.settle()
-        self.assertTrue(self.editor.api.get_option_value("wrap", {"win": original, "scope": "local"}))
+        self.assertTrue(
+            self.editor.api.get_option_value(
+                "wrap", {"win": original, "scope": "local"}
+            )
+        )
         self.assertFalse(self.option("wrap"))
 
     def test_global_local_option_inheritance_is_restored(self):
@@ -1203,7 +1650,12 @@ class DisplayTests(unittest.TestCase):
         self.editor.command("MdwrapDisplay disable")
         self.settle()
         self.assertEqual(self.option("showbreak"), "GLOBAL")
-        self.assertEqual(self.editor.exec_lua("return vim.api.nvim_get_option_value('showbreak', {scope = 'local', win = 0})"), "")
+        self.assertEqual(
+            self.editor.exec_lua(
+                "return vim.api.nvim_get_option_value('showbreak', {scope = 'local', win = 0})"
+            ),
+            "",
+        )
 
     def test_acquiring_options_preserves_global_defaults(self):
         defaults = self.editor.exec_lua("""
@@ -1216,7 +1668,9 @@ class DisplayTests(unittest.TestCase):
         self.render(["First sentence. Second sentence. Last sentence."])
         for name, value in defaults.items():
             with self.subTest(name=name):
-                self.assertEqual(self.editor.api.get_option_value(name, {"scope": "global"}), value)
+                self.assertEqual(
+                    self.editor.api.get_option_value(name, {"scope": "global"}), value
+                )
 
     def test_restoring_options_preserves_distinct_global_and_local_values(self):
         self.editor.command("setglobal wrap")
@@ -1250,24 +1704,35 @@ class DisplayTests(unittest.TestCase):
 
     def test_own_marks_do_not_affect_hard_formatting(self):
         self.source(["First sentence. Second sentence. Last sentence."])
-        before = self.editor.exec_lua("return require('mdwrap').format_lines(vim.api.nvim_buf_get_lines(0, 0, -1, false), {bufnr = vim.api.nvim_get_current_buf(), width = 32})")
+        before = self.editor.exec_lua(
+            "return require('mdwrap').format_lines(vim.api.nvim_buf_get_lines(0, 0, -1, false), {bufnr = vim.api.nvim_get_current_buf(), width = 32})"
+        )
         self.editor.exec_lua("""
             local opts = require('mdwrap.integrations.render_markdown').extend({})
             opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
         """)
         self.settle()
-        after = self.editor.exec_lua("return require('mdwrap').format_lines(vim.api.nvim_buf_get_lines(0, 0, -1, false), {bufnr = vim.api.nvim_get_current_buf(), width = 32})")
+        after = self.editor.exec_lua(
+            "return require('mdwrap').format_lines(vim.api.nvim_buf_get_lines(0, 0, -1, false), {bufnr = vim.api.nvim_get_current_buf(), width = 32})"
+        )
         self.assertEqual(before, after)
 
     def test_unsupported_lines_use_native_wrap(self):
-        for source in ("First.\tSecond. Third. Fourth.", "x" * 80, "`" + "x" * 80 + "`",
-                       "First. [Link](https://example.test/a/very/long/path). Last."):
+        for source in (
+            "First.\tSecond. Third. Fourth.",
+            "x" * 80,
+            "`" + "x" * 80 + "`",
+            "First. [Link](https://example.test/a/very/long/path). Last.",
+        ):
             self.render([source], width=24)
             self.assertFalse(self.marks())
             self.assertTrue(self.option("wrap"))
 
     def test_cross_line_conceal_and_repeated_inline_marks_fall_back(self):
-        self.render(["prefix", "First sentence. Second sentence. Last sentence.", "suffix"], width=30)
+        self.render(
+            ["prefix", "First sentence. Second sentence. Last sentence.", "suffix"],
+            width=30,
+        )
         self.editor.exec_lua("""
             local namespace = vim.api.nvim_create_namespace('display-test')
             vim.api.nvim_buf_set_extmark(0, namespace, 0, 0, {end_row = 2, end_col = 1, conceal = ''})
@@ -1378,8 +1843,12 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual({mark[1] for mark in self.marks()}, {0, 2})
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
-    def test_real_renderer_insert_wrap_tracks_anti_conceal_without_releasing_options(self):
-        self.setup_renderer({"insert_mode": "wrap", "max_width": 20, "wrap_sentence": True})
+    def test_real_renderer_insert_wrap_tracks_anti_conceal_without_releasing_options(
+        self,
+    ):
+        self.setup_renderer(
+            {"insert_mode": "wrap", "max_width": 20, "wrap_sentence": True}
+        )
         line = "First sentence. [Link](https://x). Last sentence."
         self.source([line])
         self.settle()
@@ -1396,10 +1865,16 @@ class DisplayTests(unittest.TestCase):
         self.editor.input("i")
         self.settle()
         self.assertIn("https", "".join(self.rows(6)))
-        self.assertEqual([mark[2] for mark in self.marks()], [mark[2] for mark in rendered])
-        self.assertNotEqual([mark[3]["virt_text"] for mark in self.marks()],
-                            [mark[3]["virt_text"] for mark in rendered])
-        self.assertEqual(self.rows(3), ["First sentence.", "[Link](https://x). Last", "sentence."])
+        self.assertEqual(
+            [mark[2] for mark in self.marks()], [mark[2] for mark in rendered]
+        )
+        self.assertNotEqual(
+            [mark[3]["virt_text"] for mark in self.marks()],
+            [mark[3]["virt_text"] for mark in rendered],
+        )
+        self.assertEqual(
+            self.rows(3), ["First sentence.", "[Link](https://x). Last", "sentence."]
+        )
         for text in ("X", "Y", "Z"):
             self.editor.input(text)
             self.settle()
@@ -1427,7 +1902,9 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(self.marks())
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
-    def test_unrepresentable_concealed_link_preserves_line_start_punctuation(self) -> None:
+    def test_unrepresentable_concealed_link_preserves_line_start_punctuation(
+        self,
+    ) -> None:
         self.setup_renderer({"max_width": 80, "wrap_sentence": True})
         prefix = "我需要将 改写成一篇学术论文，准备投稿至亚太经济，下面是它的"
         continuation = "另外，你也用 schola 找一些期刊的学术论文了解它的体例。"
@@ -1441,17 +1918,31 @@ class DisplayTests(unittest.TestCase):
                     with self.subTest(width=width):
                         self.editor.ui_try_resize(width, 16)
                         self.settle()
-                        expected = [prefix + "\U000f059f 投稿须知" + separator.strip(), continuation]
+                        expected = [
+                            prefix + "\U000f059f 投稿须知" + separator.strip(),
+                            continuation,
+                        ]
+                        if self.conceal_aware_wrap():
+                            expected = [
+                                prefix + "\U000f059f 投稿须知" + separator + "另外，你",
+                                "也用 schola 找一些期刊的学术论文了解它的体例。",
+                            ]
                         self.assertEqual(self.rows(2), expected)
-                        self.assertTrue(self.marks())
+                        if not self.conceal_aware_wrap():
+                            self.assertTrue(self.marks())
+                        self.assert_no_legacy_link_marks()
                         self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
-    def test_concealed_link_punctuation_preserves_following_text_on_resize(self) -> None:
+    def test_concealed_link_punctuation_preserves_following_text_on_resize(
+        self,
+    ) -> None:
         self.setup_renderer({"max_width": 32, "wrap_sentence": True})
         for separator in ("，", ", "):
             with self.subTest(separator=separator):
-                self.source(["正文正文正文[文档](https://example.com)" + separator + "后文"])
+                self.source(
+                    ["正文正文正文[文档](https://example.com)" + separator + "后文"]
+                )
                 self.settle()
                 before = self.snapshot()
                 for width in (40, 41, 43, 45, 50, 32, 45):
@@ -1459,11 +1950,31 @@ class DisplayTests(unittest.TestCase):
                         self.editor.ui_try_resize(width, 16)
                         self.settle()
                         visible = "".join(row for row in self.rows(6) if row != "~")
-                        self.assertEqual(visible.replace(" ", ""),
-                                         "正文正文正文\U000f059f文档" + separator.strip() + "后文")
+                        self.assertEqual(
+                            visible.replace(" ", ""),
+                            "正文正文正文\U000f059f文档" + separator.strip() + "后文",
+                        )
                         if width == 45:
-                            self.assertEqual(self.rows(2),
-                                             ["正文正文正文\U000f059f 文档" + separator + "后", "文"])
+                            if self.conceal_aware_wrap():
+                                self.assertEqual(
+                                    self.rows(1),
+                                    [
+                                        "正文正文正文\U000f059f 文档"
+                                        + separator
+                                        + "后文"
+                                    ],
+                                )
+                            else:
+                                self.assertEqual(
+                                    self.rows(2),
+                                    [
+                                        "正文正文正文\U000f059f 文档"
+                                        + separator
+                                        + "后",
+                                        "文",
+                                    ],
+                                )
+                        self.assert_no_legacy_link_marks()
                         self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1479,8 +1990,16 @@ class DisplayTests(unittest.TestCase):
             with self.subTest(width=width):
                 self.editor.ui_try_resize(width, 16)
                 self.settle()
-                self.assertEqual(self.rows(2), [prefix + "\U000f059f 投稿须知", suffix])
-                self.assertEqual(self.marks(), [])
+                expected = [prefix + "\U000f059f 投稿须知", suffix]
+                if self.conceal_aware_wrap():
+                    expected = [
+                        prefix + "\U000f059f 投稿须知另外，你也",
+                        "用 schola 找一些期刊的学术论文了解它的体例。",
+                    ]
+                self.assertEqual(self.rows(2), expected)
+                if not self.conceal_aware_wrap():
+                    self.assertEqual(self.marks(), [])
+                self.assert_no_legacy_link_marks()
                 self.assertEqual(self.snapshot(), before)
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1491,10 +2010,14 @@ class DisplayTests(unittest.TestCase):
         self.editor.ui_try_resize(80, 16)
         self.source([source])
         self.settle()
-        self.assertEqual(self.rows(2), [
+        expected = [
             "甲" * 15 + "\U000f059f 说明」。",
             "后文",
-        ])
+        ]
+        if self.conceal_aware_wrap():
+            expected = ["甲" * 15 + "\U000f059f 说明」。后文"]
+        self.assertEqual(self.rows(len(expected)), expected)
+        self.assert_no_legacy_link_marks()
         self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1507,10 +2030,17 @@ class DisplayTests(unittest.TestCase):
         self.editor.ui_try_resize(100, 16)
         self.source([source])
         self.settle()
-        self.assertEqual(self.rows(2), [
+        expected = [
             prefix + "\U000f059f 投稿须知，",
             continuation,
-        ])
+        ]
+        if self.conceal_aware_wrap():
+            expected = [
+                prefix + "\U000f059f 投稿须知，另外，",
+                "你也用 schola 找一些期刊的学术论文了解它的体例。",
+            ]
+        self.assertEqual(self.rows(2), expected)
+        self.assert_no_legacy_link_marks()
         self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1521,14 +2051,21 @@ class DisplayTests(unittest.TestCase):
         self.editor.ui_try_resize(80, 16)
         self.source([source])
         self.settle()
-        self.assertEqual(self.rows(3), [
+        expected = [
             "甲" * 15 + "\U000f059f 说明，",
             "乙" * 5 + "\U000f059f 说明，",
             "后文",
-        ])
+        ]
+        if self.conceal_aware_wrap():
+            expected = [
+                "甲" * 15 + "\U000f059f 说明，" + "乙" * 5 + "\U000f059f 说明，后文",
+            ]
+        self.assertEqual(self.rows(len(expected)), expected)
         marks = self.marks()
-        self.assertEqual(sum(mark[3].get("conceal") == "" for mark in marks), 2)
-        self.assertEqual(sum("virt_text" in mark[3] for mark in marks), 2)
+        if not self.conceal_aware_wrap():
+            self.assertEqual(sum(mark[3].get("conceal") == "" for mark in marks), 2)
+            self.assertEqual(sum("virt_text" in mark[3] for mark in marks), 2)
+        self.assert_no_legacy_link_marks()
         self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1540,8 +2077,11 @@ class DisplayTests(unittest.TestCase):
         self.source([source])
         self.settle()
         visible = "".join(row for row in self.rows(6) if row != "~")
-        self.assertEqual(visible.replace(" ", ""),
-                         "甲" * 15 + "\U000f059f说明，" + "乙" * 5 + "\U000f059f说明，后文")
+        self.assertEqual(
+            visible.replace(" ", ""),
+            "甲" * 15 + "\U000f059f说明，" + "乙" * 5 + "\U000f059f说明，后文",
+        )
+        self.assert_no_legacy_link_marks()
         self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1551,7 +2091,10 @@ class DisplayTests(unittest.TestCase):
             (
                 100,
                 "甲" * 8 + "<https://example.com/" + "x" * 40 + ">，后文",
-                ["甲" * 8 + "\U000f059f https://example.com/" + "x" * 40 + "，", "后文"],
+                [
+                    "甲" * 8 + "\U000f059f https://example.com/" + "x" * 40 + "，",
+                    "后文",
+                ],
             ),
             (
                 100,
@@ -1565,6 +2108,7 @@ class DisplayTests(unittest.TestCase):
                 self.source([source])
                 self.settle()
                 self.assertEqual(self.rows(len(expected)), expected)
+                self.assert_no_legacy_link_marks()
                 self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1575,10 +2119,14 @@ class DisplayTests(unittest.TestCase):
         self.editor.ui_try_resize(80, 16)
         self.source([source])
         self.settle()
-        self.assertEqual(self.rows(2), [
+        expected = [
             "甲" * 10 + "\U000f059f a ]( b，",
             "后文",
-        ])
+        ]
+        if self.conceal_aware_wrap():
+            expected = ["甲" * 10 + "\U000f059f a ]( b，后文"]
+        self.assertEqual(self.rows(len(expected)), expected)
+        self.assert_no_legacy_link_marks()
         self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
@@ -1601,11 +2149,64 @@ class DisplayTests(unittest.TestCase):
                 """)
                 self.assertEqual(output, expected)
                 self.assertEqual(self.editor.current.buffer[:], source)
-                self.editor.exec_lua("require('mdwrap').format_buffer(0, {width = 12, wrap_sentence = true})")
+                self.editor.exec_lua(
+                    "require('mdwrap').format_buffer(0, {width = 12, wrap_sentence = true})"
+                )
                 self.assertEqual(self.editor.current.buffer[:], expected)
                 self.settle()
-                self.editor.exec_lua("require('mdwrap').format_buffer(0, {width = 12, wrap_sentence = true})")
+                self.editor.exec_lua(
+                    "require('mdwrap').format_buffer(0, {width = 12, wrap_sentence = true})"
+                )
                 self.assertEqual(self.editor.current.buffer[:], expected)
+
+    @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
+    def test_real_renderer_footnote_combines_conceal_and_inline_virt_text(self):
+        self.setup_renderer(
+            {"max_width": 24, "wrap_sentence": True},
+            {
+                "link": {
+                    "footnote": {
+                        "icon": "",
+                        "prefix": "[",
+                        "suffix": "]",
+                        "superscript": False,
+                    }
+                }
+            },
+        )
+        source = "Footnote wrapping stays aligned[^1] after concealed markup and inline text."
+        self.source([source])
+        self.settle()
+        self.assertEqual(
+            self.rows(4),
+            [
+                "Footnote wrapping stays",
+                "aligned[1] after",
+                "concealed markup and",
+                "inline text.",
+            ],
+        )
+        self.assertEqual(self.editor.current.buffer[:], [source])
+
+    @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
+    def test_real_renderer_footnote_definition_uses_stable_substring_widths(self):
+        if not self.conceal_aware_wrap():
+            self.skipTest("Neovim 0.13 window-independent substring width regression")
+        self.setup_renderer()
+        source = "[^hnipo-statistics]: 数据来自 H-NIPO 数据库 [@sevenett2025industrial]，按公告年统计并按政策编号去重。2020–2023 年全球年均新增产业政策 3,650 项，2010–2019 年年均 1,730 项，倍数为 3650÷1730≈2.11；2020–2023 年新增政策共 14,598 项，其中贸易扭曲性措施（Red、Amber 类）12,117 项，占比为 12117÷14598≈83.00%。"
+        self.editor.ui_try_resize(100, 16)
+        self.source([source])
+        self.settle()
+        self.assertEqual(
+            self.rows(4),
+            [
+                "\U000f0bd4 ʰⁿⁱᵖᵒ⁻ˢᵗᵃᵗⁱˢᵗⁱᶜˢ: 数据来自 H-NIPO 数据库 @sevenett2025industrial，按公告年统计并按政策编号去重。",
+                "2020–2023 年全球年均新增产业政策 3,650 项，2010–2019 年年均 1,730 项，倍数为 3650÷1730≈2.11；",
+                "2020–2023 年新增政策共 14,598 项，其中贸易扭曲性措施（Red、Amber 类）12,117 项，",
+                "占比为 12117÷14598≈83.00%。",
+            ],
+        )
+        self.assertEqual(self.editor.current.buffer[:], [source])
 
     @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
     def test_real_render_markdown(self):
@@ -1621,14 +2222,20 @@ class DisplayTests(unittest.TestCase):
         """)
         self.source(["First sentence. [Link](https://x). Last sentence."])
         self.settle()
-        self.assertTrue(self.marks())
+        if not self.conceal_aware_wrap():
+            self.assertTrue(self.marks())
+        self.assert_no_legacy_link_marks()
         visible = "\n".join(self.rows(3))
         self.assertNotIn("https", visible)
         self.assertIn("Last sentence.", visible)
         self.assertNotIn("[", visible)
         self.editor.ui_try_resize(24, 16)
         self.settle()
-        self.assertEqual(self.rows(3), ["First sentence.", "\U000f059f Link.", "Last sentence."])
+        expected = ["First sentence.", "\U000f059f Link.", "Last sentence."]
+        if self.conceal_aware_wrap():
+            expected = ["First sentence. \U000f059f Link.", "Last sentence."]
+        self.assertEqual(self.rows(len(expected)), expected)
+        self.assert_no_legacy_link_marks()
         self.editor.exec_lua("require('render-markdown').disable()")
         self.settle()
         self.assertFalse(self.marks())
@@ -1636,5 +2243,7 @@ class DisplayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     if os.environ.get("REQUIRE_RENDER_MARKDOWN") and not RENDER.is_dir():
-        raise SystemExit("RENDER_MARKDOWN_PATH must point to the integration-test checkout")
+        raise SystemExit(
+            "RENDER_MARKDOWN_PATH must point to the integration-test checkout"
+        )
     unittest.main(verbosity=2)

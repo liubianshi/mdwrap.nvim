@@ -4,6 +4,8 @@ local chardata = require("mdwrap.chardata")
 local conceal = require("mdwrap.conceal")
 local layout = require("mdwrap.layout")
 
+local CONCEAL_AWARE_WRAP = vim.fn.has("nvim-0.13") == 1
+
 local M = {}
 local buffers, windows, parsed = {}, {}, {}
 ---@type mdwrap.DisplayOpts
@@ -100,9 +102,25 @@ local function sum_width(items)
   return width
 end
 
-local function native_width(source, first, last, marks)
-  local width = vim.fn.strdisplaywidth(source:sub(first + 1, last))
-  for _, mark in ipairs(marks) do
+local function native_text_width(text)
+  -- 0.13 的逻辑子串从第 0 列独立度量，不能让窗口 wrap 改变自然宽。
+  if CONCEAL_AWARE_WRAP then return vim.api.nvim_strwidth(text) end
+  return vim.fn.strdisplaywidth(text)
+end
+
+local function native_width(source, first, last, cached, hidden_first)
+  local width = native_text_width(source:sub(first + 1, last))
+  if CONCEAL_AWARE_WRAP then
+    for index = hidden_first or 1, #cached.wrap_hidden do
+      local range = cached.wrap_hidden[index]
+      if range.sc >= last then break end
+      local start, ending = math.max(first, range.sc), math.min(last, range.ec)
+      if start < ending then
+        width = width - native_text_width(source:sub(start + 1, ending))
+      end
+    end
+  end
+  for _, mark in ipairs(cached.marks) do
     if mark.cs >= first and mark.cs < last then width = width + (mark.inline or 0) end
   end
   return width
@@ -133,11 +151,17 @@ local function plan_breaks(source, cached, plan)
   return endings
 end
 
-local function padding_marks(source, row, rest_width, endings, width, marks)
+local function padding_marks(source, row, rest_width, endings, width, cached)
   local result = {}
   local start, indentation = 0, 0
+  local hidden_first = 1
   for index, ending in ipairs(endings) do
-    local occupied = native_width(source, start, ending, marks) + indentation
+    if CONCEAL_AWARE_WRAP then
+      while hidden_first <= #cached.wrap_hidden and cached.wrap_hidden[hidden_first].ec <= start do
+        hidden_first = hidden_first + 1
+      end
+    end
+    local occupied = native_width(source, start, ending, cached, hidden_first) + indentation
     if occupied > width then return nil end
     local padding = width - occupied + rest_width
     if index < #endings and padding > 0 then
@@ -160,7 +184,7 @@ local function forbidden_prefix(item)
   return item.text:sub(1, length)
 end
 
-local function link_punctuation_marks(source, row, cached, link, following, width, marks)
+local function link_punctuation_marks(source, row, cached, link, following, width)
   local punctuation, start, ending = "", nil, 0
   for index = following, #cached.atoms do
     local item = cached.atoms[index]
@@ -177,10 +201,10 @@ local function link_punctuation_marks(source, row, cached, link, following, widt
   local overlay_column = cached.offset + (link.label_end or link.ec - 1)
   -- A layout break does not guarantee a native screen-row break. Keep the
   -- source punctuation when its following text could occupy the overlay.
-  if native_width(source, 0, start, marks) < width then return nil end
+  if native_width(source, 0, start, cached) < width then return nil end
   -- Only the first native row has a provably free destination. On later rows,
   -- reserve cells with inline text so punctuation cannot overwrite visible text.
-  local position = native_width(source, 0, overlay_column, marks)
+  local position = native_width(source, 0, overlay_column, cached)
     + vim.fn.strdisplaywidth(punctuation) <= width and "overlay" or "inline"
   local spaces = source:sub(ending + 1):match("^ *") or ""
   return {
@@ -211,16 +235,30 @@ local function row_plan(window, state, row, prefix, rest_prefix, width, plan_wid
     local offset = #prefix
     local body = source:sub(offset + 1)
     if body == "" then return {} end
-    local prefix_atoms = prefix ~= "" and atoms.atomize_mapped(prefix, {
-      query_conceal = false, extmark_conceal = shifted_marks(marks, 0, offset),
-    }) or {}
+    local prefix_atoms, prefix_hidden = {}, nil
+    if prefix ~= "" then
+      prefix_atoms, prefix_hidden = atoms.atomize_mapped(prefix, {
+        query_conceal = false, extmark_conceal = shifted_marks(marks, 0, offset),
+      })
+    end
     local body_atoms, hidden = atoms.atomize_mapped(body, {
       conceal = concealed, query_conceal = query,
       extmark_conceal = shifted_marks(marks, offset, #source),
     })
+    local wrap_hidden
+    if CONCEAL_AWARE_WRAP then
+      if offset == 0 then
+        wrap_hidden = hidden
+      else
+        wrap_hidden = prefix_hidden or {}
+        for _, range in ipairs(hidden) do
+          wrap_hidden[#wrap_hidden + 1] = { sc = offset + range.sc, ec = offset + range.ec }
+        end
+      end
+    end
     cached = {
       key = key, offset = offset, prefix_width = sum_width(prefix_atoms),
-      atoms = body_atoms, hidden = hidden,
+      atoms = body_atoms, hidden = hidden, wrap_hidden = wrap_hidden, marks = marks,
     }
     cached.rest_width = math.max(0,
       vim.fn.strdisplaywidth(rest_prefix) - vim.fn.strdisplaywidth(prefix) + cached.prefix_width)
@@ -230,7 +268,9 @@ local function row_plan(window, state, row, prefix, rest_prefix, width, plan_wid
       leading_width, leading_end = leading_width + item.width, item.ec
     end
     cached.first_width = cached.prefix_width + leading_width
-    cached.native_prefix_width = native_width(source, 0, offset + leading_end, marks)
+    if not CONCEAL_AWARE_WRAP then
+      cached.native_prefix_width = native_width(source, 0, offset + leading_end, cached)
+    end
     state.cache[row] = cached
   end
   if cached.first_width >= plan_width or cached.rest_width >= plan_width then return {} end
@@ -248,19 +288,19 @@ local function row_plan(window, state, row, prefix, rest_prefix, width, plan_wid
   })
   local preserve = mode == "c" or mode == "v" or (mode == "i" and display_options.insert_mode == "wrap")
   if preserve and previous and previous.key == plan_key then
-    local result = padding_marks(source, row, cached.rest_width, previous.endings, width, marks)
+    local result = padding_marks(source, row, cached.rest_width, previous.endings, width, cached)
     if result then state.plans[row] = previous; return result end
   end
   local plan = layout.plan(cached.atoms, settings)
   if not plan then return {} end
   local endings = plan_breaks(source, cached, plan)
-  local result = endings and padding_marks(source, row, cached.rest_width, endings, width, marks)
-  if not result then
+  local result = endings and padding_marks(source, row, cached.rest_width, endings, width, cached)
+  if not result and not CONCEAL_AWARE_WRAP then
     local visual_plan = plan
     if not cached.native_atoms then
       cached.native_atoms = vim.deepcopy(cached.atoms)
       for _, item in ipairs(cached.native_atoms) do
-        item.width = native_width(source, cached.offset + item.sc, cached.offset + item.ec, marks)
+        item.width = native_width(source, cached.offset + item.sc, cached.offset + item.ec, cached)
       end
     end
     settings.prefix_first_width = cached.native_prefix_width
@@ -281,14 +321,14 @@ local function row_plan(window, state, row, prefix, rest_prefix, width, plan_wid
       if (not visual or visual.first ~= first) and item.atomic_kind == "link"
           and previous_atom and previous_atom.class ~= "space"
           and cached.native_atoms[first].width > item.width then
-        local marks_for_link = link_punctuation_marks(source, row, cached, item, first + 1, width, marks)
+        local marks_for_link = link_punctuation_marks(source, row, cached, item, first + 1, width)
         if not marks_for_link then return {} end
         vim.list_extend(punctuation_marks, marks_for_link)
       end
     end
     if #punctuation_marks > 0 then return punctuation_marks end
     endings = plan and plan_breaks(source, cached, plan)
-    result = endings and padding_marks(source, row, cached.rest_width, endings, width, marks)
+    result = endings and padding_marks(source, row, cached.rest_width, endings, width, cached)
   end
   if result then state.plans[row] = { key = plan_key, endings = endings } end
   return result or {}
@@ -298,7 +338,7 @@ local function refresh_window(window, buffer, mode, active_window)
   local state = acquire(window, buffer)
   local cursor_row = window == active_window and vim.api.nvim_win_get_cursor(window)[1] - 1 or nil
   local cursor_range = cursor_row and { cursor_row, cursor_row } or nil
-  if mode == "v" and buffer == vim.api.nvim_win_get_buf(active_window) then
+  if mode == "v" and window == active_window and buffer == vim.api.nvim_win_get_buf(active_window) then
     local active_row = vim.api.nvim_win_get_cursor(active_window)[1] - 1
     local anchor = vim.fn.getpos("v")[2] - 1
     cursor_range = { math.min(anchor, active_row), math.max(anchor, active_row) }
