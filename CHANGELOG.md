@@ -11,6 +11,15 @@
 
 ### Added
 
+- 显示专用 `smooth_scroll = boolean | { keys = false | string[] }` 配置（Neovim ≥ 0.13 默认 `true`），
+  以及 `mdwrap.display.motion("gj" | "gk")` 组合接口：
+  显示期间托管窗口局部 `smoothscroll = true`，
+  并按扣除 `winbar` 与浮窗边框后的真实正文高度，将用户的 `scrolloff` 转为屏幕行上下边距；
+  在普通模式与可视模式下，自动识别无附加动作的纯字符串 `gj`、`gk` 及标准 `v:count` 条件 `j`、`k` 映射执行逐屏幕行预滚，
+  不截断带附加动作的复合映射；
+  Lua `expr` 回调映射可通过 `display.motion()` 组合，或通过 `smooth_scroll.keys` 显式接入（保留动态分支结果）；
+  关闭显示时仅卸载本插件包装器，保留用户运行期改写的局部映射。
+  `{ keys = false }` 仅托管 `smoothscroll` 选项，`false` 完全关闭，0.11–0.12 下保持无操作。
 - 显示专用 `right_margin = "auto" | 非负整数` 配置：
   默认匹配各窗口左侧行号、符号栏、折叠栏和自定义状态栏的实际宽度，变化时自动刷新。
   固定整数指定右侧留白列数，`0` 恢复此前无额外留白的行为；`max_width` 继续限制正文宽度。
@@ -22,6 +31,10 @@
 
 ### Fixed
 
+- 修复显示折行滚动时的底部半截段落漏折、双稳态翻转与异步下一帧重排闪烁：
+  视口底边改由 `nvim_win_text_height` 精确探测（覆盖 `display=lastline` 截断段落）并扩展上下 8 行预渲染带；
+  `on_win` 重绘回调与 `WinScrolled` 同步按行增量更新 extmark，在同一 `changedtick` 内跨滚动保留行级规划缓存，
+  并在 `changedtick` 变化或缓冲区重载时清空重建行标记状态。
 - 修复 Neovim 0.13 按 conceal 后的显示宽度原生软折时，补偿空格仍按源码宽度计算的问题。
   补偿现在按「自然宽－隐藏区间并集＋inline virt_text」度量，重叠 conceal 只扣一次；
   逻辑子串使用窗口无关宽度，避免 `wrap` 状态改变补偿量。

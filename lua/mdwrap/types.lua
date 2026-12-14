@@ -48,11 +48,15 @@
 
 ---@class (partial) mdwrap.Opts: mdwrap.Config   -- setup() 的用户覆盖表，全字段可选
 
+---@class mdwrap.DisplaySmoothScrollOpts
+---@field keys? ("j"|"k"|"gj"|"gk")[]|false
+
 ---@class mdwrap.DisplayOpts
 ---@field wrap_sentence? boolean
 ---@field max_width? integer
 ---@field right_margin? integer|"auto"
 ---@field insert_mode? "native"|"wrap"
+---@field smooth_scroll? boolean|mdwrap.DisplaySmoothScrollOpts
 
 ---@class (partial) mdwrap.FormatOpts: mdwrap.Opts -- format_buffer / format_lines 额外接受范围限定（(partial) 须沿继承链显式传递，否则父类字段被当作必填）
 ---@field row_start? integer

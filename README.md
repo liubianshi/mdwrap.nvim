@@ -128,6 +128,7 @@ use({ "liubianshi/mdwrap.nvim", config = function() require("mdwrap").setup({}) 
       max_width = 120,
       right_margin = "auto",
       insert_mode = "native",
+      smooth_scroll = true,
     })
   end,
 }
@@ -142,6 +143,7 @@ require("render-markdown").setup(require("mdwrap.integrations.render_markdown").
   max_width = 120,
   right_margin = "auto",
   insert_mode = "native",
+  smooth_scroll = true,
 }))
 ```
 
@@ -183,6 +185,25 @@ require("render-markdown").setup(require("mdwrap.integrations.render_markdown").
 
 输入 `:` 命令或用 `/`、`?` 搜索时，正文保持折行。进入命令行后，原断点仍能放进窗口时会继续沿用。
 
+`smooth_scroll` 控制 Neovim 0.13 下的屏幕行平滑滚动托管，在 0.13 及以上默认值为 `true`，0.11–0.12 下不生效。
+启用后，显示窗口临时托管局部 `smoothscroll = true`，
+并按真实正文区高度（自动扣除 `winbar` 与浮窗边框），把用户原有的 `scrolloff` 换算为屏幕行上下边距：
+自动检测仅接管普通模式与可视模式（`"n"`、`"x"`，不含 Select 模式）中无附加动作的纯屏幕行运动字符串映射——
+即未映射或原样映射到自身的 `gj`、`gk`，
+以及字符串 `rhs` 恰为 `"gj"`、`"gk"`，或为标准 `v:count` 纯屏幕行／物理行三元表达式的 `noremap` `j`、`k` 映射；
+带附加命令（如 `gjzz`）或 Lua 回调函数的映射在自动模式下保持原样，不静默截断或遮蔽。
+使用 Lua `expr = true` 回调定义 `j`、`k` 时，
+可在回调内调用 `require("mdwrap.display").motion("gj")`（或 `"gk"`）组合预滚序列，
+或显式传入 `smooth_scroll = { keys = { "j", "k", "gj", "gk" } }` 指定接管键位，
+显式接管仍会保留 `expr` 回调的动态分支返回值；
+传 `{ keys = false }` 仅托管窗口 `smoothscroll` 而不接管 `scrolloff` 与按键，设为 `false` 则完全关闭。
+显示期间若用户手动替换或删除了缓冲区局部映射，清理时保留用户的修改而不回滚为旧快照。
+若快速跨多页滚动时希望进一步降低上游图标渲染的防抖延迟，可在 render-markdown 配置中调小 `debounce`（如 `15`）。
+
+视口规划覆盖底部被 `display=lastline` 截断的半截长段落，并在视口上下预留 8 行可见源行的预渲染带；
+滚动与跳转在重绘期同步按行增量更新标记，同一文本版本下往返滚动直接复用原子化与断点缓存，
+文本变更或重载时自动失效并重建标记。
+
 插入、可视和命令行模式都需要 render-markdown 启用相应模式。
 可设置 `render_modes = true`，或在原有 `render_modes` 列表中加入所需模式。
 命令行模式为 `"c"`，插入模式为 `"i"`，字符、行和块可视模式分别为 `"v"`、`"V"`、`"\22"`。
@@ -198,7 +219,8 @@ require("render-markdown").setup(require("mdwrap.integrations.render_markdown").
 适配器配置后、首次渲染前执行命令，会保留当前缓冲区的开关状态，待渲染回调触发后生效。
 替换、Select 及其他不支持的模式下会撤销显示标记并恢复窗口选项，回到普通模式后自动重建。
 关闭 render-markdown 渲染、切换缓冲区、关闭窗口时也会清理。
-显示期间临时接管 `wrap`、`linebreak`、`breakindent`、`showbreak`、`list`，关闭后恢复；
+显示期间临时接管 `wrap`、`linebreak`、`breakindent`、`showbreak`、`list`，
+以及 Neovim 0.13 启用 `smooth_scroll` 时的 `smoothscroll`、`scrolloff`，关闭后恢复；
 不改全局选项，也不改用户的 Neovim 配置文件。
 
 断点复用 mdwrap 的句末偏好、中文禁则和括号整体规则，列表、引用的续行按前缀宽缩进。

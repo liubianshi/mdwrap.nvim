@@ -2240,6 +2240,565 @@ class DisplayTests(unittest.TestCase):
         self.settle()
         self.assertFalse(self.marks())
 
+    def test_bottom_clipped_paragraph_wraps_immediately_without_oscillation(self):
+        self.editor.ui_try_resize(80, 10)
+        self.editor.exec_lua("""
+            vim.o.display = 'lastline'
+            vim.o.smoothscroll = true
+        """)
+        paragraph = (
+            "这是一段测试视口底部截断行为的中文长段落，用来确认即使段落末尾仍在窗口底边之外，"
+            "屏幕上已经露出的前几行也必须立即按最大宽度折行，绝不能在逐行滚动时来回跳变。"
+            "这里继续补足第三句话的长度，保证即便在八十列全宽未折行状态下该段也至少占据三行屏幕行从而跨过底边。"
+        )
+        self.render(
+            [paragraph, "", paragraph, "", paragraph, "", paragraph],
+            width=80,
+            display_options={"wrap_sentence": True, "max_width": 48, "right_margin": 0},
+        )
+        visible = self.rows(15)
+        for index, text in enumerate(visible):
+            width = self.editor.api.strwidth(text.rstrip("@ "))
+            self.assertLessEqual(
+                width, 48, f"row {index + 1} exceeded max_width while clipped: {text!r}"
+            )
+        for _ in range(5):
+            self.editor.exec_lua(
+                'vim.api.nvim_feedkeys(vim.keycode("<C-e>"), "nx", false); vim.cmd("redraw!")'
+            )
+            sync_rows = self.rows(15)
+            self.settle()
+            settled_rows = self.rows(15)
+            self.assertEqual(sync_rows, settled_rows)
+            for text in settled_rows:
+                self.assertLessEqual(self.editor.api.strwidth(text.rstrip("@< ")), 48)
+
+    def test_scroll_synchronously_renders_incoming_paragraphs_on_first_frame(self):
+        paragraphs = []
+        for idx in range(1, 26):
+            paragraphs.append(
+                f"第 {idx:02d} 段中文长文本包含 **加粗** 与 `code`，用于在宽窗口下验证翻页与回滚的首帧同步折行效果，避免先铺满全宽再在下一拍塌缩重排。"
+            )
+            paragraphs.append("")
+        self.editor.exec_lua("vim.o.display = 'lastline'")
+        self.render(
+            paragraphs,
+            width=90,
+            display_options={"wrap_sentence": True, "max_width": 52, "right_margin": 0},
+        )
+        for keys in ["<C-d>", "<C-d>", "G", "<C-u>", "gg"]:
+            frames = self.editor.exec_lua(
+                """
+                local keys = ...
+                local function grab()
+                    local out = {}
+                    for r = 1, 15 do
+                        local c = {}
+                        for col = 1, 90 do c[#c + 1] = vim.fn.screenstring(r, col) end
+                        out[#out + 1] = (table.concat(c):gsub(' +$', ''))
+                    end
+                    return out
+                end
+                vim.api.nvim_feedkeys(vim.keycode(keys), 'nx', false)
+                vim.cmd('redraw!')
+                local first = grab()
+                vim.wait(40, function() return false end, 5)
+                vim.cmd('redraw!')
+                local second = grab()
+                return { first = first, second = second }
+            """,
+                keys,
+            )
+            self.assertEqual(
+                frames["first"],
+                frames["second"],
+                f"second-frame reflow detected after {keys}",
+            )
+            for line in frames["first"]:
+                self.assertLessEqual(self.editor.api.strwidth(line.rstrip("@ ")), 52)
+
+    def test_scroll_retains_row_plan_cache_across_viewport_roundtrip(self):
+        paragraphs = [
+            f"第 {idx:02d} 段用于验证跨视口往返滚动不会重复执行断行规划的中文测试段落文本。"
+            for idx in range(1, 40)
+        ]
+        self.render(
+            paragraphs,
+            width=40,
+            display_options={"wrap_sentence": True, "right_margin": 0},
+        )
+        self.editor.exec_lua("""
+            local layout = require('mdwrap.layout')
+            local orig = layout.plan
+            _G.plan_calls = 0
+            layout.plan = function(...)
+                _G.plan_calls = _G.plan_calls + 1
+                return orig(...)
+            end
+        """)
+        self.editor.command("normal! G")
+        self.settle()
+        down_calls = self.editor.exec_lua("return _G.plan_calls")
+        self.assertGreater(down_calls, 0)
+        self.editor.exec_lua("_G.plan_calls = 0")
+        self.editor.command("normal! gg")
+        self.settle()
+        self.editor.command("normal! G")
+        self.settle()
+        self.assertEqual(self.editor.exec_lua("return _G.plan_calls"), 0)
+
+    def test_smooth_scroll_manages_and_restores_window_options_and_validates_config(self):
+        self.editor.exec_lua("vim.o.scrolloff = 3; vim.o.smoothscroll = false")
+        self.render(
+            ["First sentence. Second sentence. Last sentence."],
+            width=34,
+            display_options={"max_width": 30},
+        )
+        with self.assertRaises(pynvim.NvimError):
+            self.editor.exec_lua(
+                "require('mdwrap.display').configure({max_width = 20, smooth_scroll = 'bad'})"
+            )
+        with self.assertRaises(pynvim.NvimError):
+            self.editor.exec_lua(
+                "require('mdwrap.display').configure({max_width = 20, smooth_scroll = {keys = {'x'}}})"
+            )
+        if self.conceal_aware_wrap():
+            self.assertTrue(self.option("smoothscroll"))
+            self.assertEqual(
+                self.editor.api.get_option_value("scrolloff", {"scope": "global"}), 3
+            )
+            self.assertEqual(
+                self.editor.api.get_option_value(
+                    "scrolloff", {"scope": "local", "win": 0}
+                ),
+                0,
+            )
+            self.editor.exec_lua(
+                "require('mdwrap.display').configure({max_width = 30, smooth_scroll = {keys = false}})"
+            )
+            self.settle()
+            self.assertTrue(self.option("smoothscroll"))
+            self.assertEqual(
+                self.editor.api.get_option_value(
+                    "scrolloff", {"scope": "local", "win": 0}
+                ),
+                -1,
+            )
+            self.editor.exec_lua(
+                "require('mdwrap.display').configure({max_width = 30, smooth_scroll = true})"
+            )
+            self.settle()
+            self.assertEqual(
+                self.editor.api.get_option_value(
+                    "scrolloff", {"scope": "local", "win": 0}
+                ),
+                0,
+            )
+        self.editor.command("MdwrapDisplay disable")
+        self.settle()
+        self.assertFalse(self.option("smoothscroll"))
+        self.assertEqual(
+            self.editor.api.get_option_value("scrolloff", {"scope": "local", "win": 0}),
+            -1,
+        )
+        self.assertEqual(
+            self.editor.api.get_option_value("scrolloff", {"scope": "global"}), 3
+        )
+
+    def test_smooth_scroll_screen_line_jk_and_visual_mode_prevent_paragraph_jumps(self):
+        if not self.conceal_aware_wrap():
+            self.skipTest("Neovim 0.13 screen-line smooth_scroll test")
+        self.editor.exec_lua("""
+            vim.o.scrolloff = 3
+            vim.o.display = 'lastline'
+            vim.keymap.set({'n', 'v'}, 'j', 'gj')
+            vim.keymap.set({'n', 'v'}, 'k', 'gk')
+        """)
+        paragraphs = []
+        for idx in range(1, 9):
+            sentences = "".join(
+                f"第{idx}段第{k}句包含**概念**与[文献](https://example.com/paper/{idx}/{k})的说明。"
+                for k in range(1, 7)
+            )
+            paragraphs.append(sentences)
+            paragraphs.append("")
+        self.render(
+            paragraphs,
+            width=76,
+            display_options={"wrap_sentence": True, "max_width": 56, "right_margin": 0},
+        )
+        trace = self.editor.exec_lua("""
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            local down_rows, up_rows = {}, {}
+            local function srow()
+                local c = vim.api.nvim_win_get_cursor(0)
+                return vim.fn.screenpos(0, c[1], c[2] + 1).row
+            end
+            down_rows[#down_rows + 1] = srow()
+            for _ = 1, 18 do
+                vim.api.nvim_feedkeys('j', 'mx', false)
+                vim.cmd('redraw!')
+                down_rows[#down_rows + 1] = srow()
+            end
+            local skip_seen_up = false
+            up_rows[#up_rows + 1] = srow()
+            for _ = 1, 12 do
+                vim.api.nvim_feedkeys('k', 'mx', false)
+                vim.cmd('redraw!')
+                up_rows[#up_rows + 1] = srow()
+                if vim.fn.winsaveview().skipcol > 0 then skip_seen_up = true end
+            end
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            vim.api.nvim_feedkeys('3j', 'mx', false)
+            vim.cmd('redraw!')
+            local after_3j = { cur = vim.api.nvim_win_get_cursor(0), row = srow() }
+            vim.api.nvim_feedkeys('v8j', 'mx', false)
+            vim.cmd('redraw!')
+            local after_visual = {
+                mode = vim.fn.mode(),
+                anchor = vim.fn.getpos('v')[2],
+                row = srow(),
+                skipcol = vim.fn.winsaveview().skipcol,
+            }
+            vim.api.nvim_feedkeys(vim.keycode('<Esc>'), 'nx', false)
+            return {
+                down_rows = down_rows,
+                up_rows = up_rows,
+                skip_seen_up = skip_seen_up,
+                after_3j = after_3j,
+                after_visual = after_visual,
+            }
+        """)
+        # Upward k must strictly move/pin by at most 1 row per step and use skipcol > 0
+        self.assertTrue(trace["skip_seen_up"])
+        for prev, curr in zip(trace["up_rows"], trace["up_rows"][1:]):
+            self.assertLessEqual(
+                abs(curr - prev), 1, f"upward k jumped screen rows: {trace['up_rows']}"
+            )
+        # Downward j must never suffer the old 4-8 row whole-paragraph jump
+        for prev, curr in zip(trace["down_rows"], trace["down_rows"][1:]):
+            self.assertLessEqual(
+                abs(curr - prev),
+                2,
+                f"downward j jumped whole paragraph: {trace['down_rows']}",
+            )
+        self.assertEqual(trace["after_3j"]["cur"][0], 1)
+        self.assertEqual(trace["after_3j"]["row"], 4)
+        self.assertEqual(trace["after_visual"]["mode"], "v")
+        self.assertEqual(trace["after_visual"]["anchor"], 1)
+        self.assertGreater(trace["after_visual"]["skipcol"], 0)
+        self.editor.command("MdwrapDisplay disable")
+        self.settle()
+        buf_maps = self.editor.exec_lua(
+            "return vim.fn.maparg('j', 'n', false, true).buffer or 0"
+        )
+        self.assertEqual(buf_maps, 0)
+
+    def test_same_text_replacement_and_buffer_reload_rebuild_padding_marks(self):
+        import tempfile
+
+        text = "First sentence. Second sentence. Last sentence."
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+            handle.write(text + "\n")
+            temp_path = handle.name
+        try:
+            self.editor.ui_try_resize(40, 12)
+            self.editor.exec_lua(
+                """
+                local path = ...
+                vim.cmd('edit ' .. vim.fn.fnameescape(path))
+                vim.bo.filetype = 'markdown'
+                vim.treesitter.start(0, 'markdown')
+                _G.render_opts = require('mdwrap.integrations.render_markdown').extend({}, {right_margin = 0})
+                _G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
+            """,
+                temp_path,
+            )
+            self.settle()
+            expected_rows = ["First sentence. Second sentence.", "Last sentence."]
+            self.assertEqual(self.rows(2), expected_rows)
+            initial_cols = [mark[2] for mark in self.marks()]
+            self.assertEqual(initial_cols, [33])
+
+            # Same-text replacement shifts existing right_gravity=false marks to col 0 unless rebuilt
+            self.editor.exec_lua("""
+                local line = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]
+                vim.api.nvim_buf_set_lines(0, 0, 1, false, {line})
+            """)
+            self.settle()
+            self.assertEqual([mark[2] for mark in self.marks()], [33])
+            self.assertEqual(self.rows(2), expected_rows)
+
+            # Buffer reload (:edit!) must rebuild padding marks at exact break columns
+            self.editor.exec_lua("""
+                vim.cmd('edit!')
+                vim.bo.filetype = 'markdown'
+                vim.treesitter.start(0, 'markdown')
+                _G.render_opts.on.render({buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win()})
+            """)
+            self.settle()
+            self.assertEqual([mark[2] for mark in self.marks()], [33])
+            self.assertEqual(self.rows(2), expected_rows)
+        finally:
+            Path(temp_path).unlink(missing_ok=True)
+
+    def test_smooth_scroll_preserves_compound_and_imperative_motion_mappings(self):
+        if not self.conceal_aware_wrap():
+            self.skipTest("Neovim 0.13 smooth_scroll mapping preservation test")
+        self.editor.exec_lua("""
+            _G.custom_k_calls = 0
+            vim.keymap.set('n', 'gj', 'gj<Cmd>let g:gj_extra = 1<CR>', {noremap = true})
+            vim.keymap.set('n', 'j', 'gj<Cmd>let g:j_extra = 1<CR>', {noremap = true})
+            vim.keymap.set('n', 'k', function()
+                _G.custom_k_calls = _G.custom_k_calls + 1
+                vim.cmd('normal! gk')
+            end)
+        """)
+        paragraph = "这是一段用于确认带附加动作的自定义移动映射不会被显示层静默吞掉尾随命令的测试文本。"
+        self.render(
+            [paragraph, "", paragraph],
+            width=40,
+            display_options={"wrap_sentence": True, "right_margin": 0},
+        )
+        result = self.editor.exec_lua("""
+            vim.cmd('normal! gg0')
+            vim.api.nvim_feedkeys('j', 'mx', false)
+            vim.api.nvim_feedkeys('gj', 'mx', false)
+            vim.api.nvim_feedkeys('k', 'mx', false)
+            return {
+                j_extra = vim.g.j_extra or 0,
+                gj_extra = vim.g.gj_extra or 0,
+                k_calls = _G.custom_k_calls,
+                j_buf = vim.fn.maparg('j', 'n', false, true).buffer or 0,
+                gj_buf = vim.fn.maparg('gj', 'n', false, true).buffer or 0,
+                k_buf = vim.fn.maparg('k', 'n', false, true).buffer or 0,
+            }
+        """)
+        self.assertEqual(result["j_extra"], 1)
+        self.assertEqual(result["gj_extra"], 1)
+        self.assertEqual(result["k_calls"], 1)
+        self.assertEqual(result["j_buf"], 0)
+        self.assertEqual(result["gj_buf"], 0)
+        self.assertEqual(result["k_buf"], 0)
+
+    def test_smooth_scroll_accounts_for_winbar_and_floating_window_borders(self):
+        if not self.conceal_aware_wrap():
+            self.skipTest("Neovim 0.13 smooth_scroll winbar/float geometry test")
+        self.editor.exec_lua("""
+            vim.o.scrolloff = 2
+            vim.o.display = 'lastline'
+            vim.keymap.set({'n', 'x'}, 'j', 'gj')
+            vim.keymap.set({'n', 'x'}, 'k', 'gk')
+        """)
+        paragraph = (
+            "这是一句用来测试浮窗顶部边框与标题栏坐标偏移的长段落中文句子。" * 14
+        )
+        self.render(
+            [paragraph, "", paragraph],
+            width=50,
+            display_options={"wrap_sentence": True, "max_width": 40, "right_margin": 0},
+        )
+        # 1) Normal window with winbar: upward 'k' at winline == 4 -> 3 (1 + scrolloff) must trigger <C-y>!
+        winbar_up = self.editor.exec_lua("""
+            vim.wo[0].winbar = 'Title Bar'
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            local text_h = vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].height
+            for _ = 1, text_h + 4 do
+                vim.api.nvim_feedkeys('j', 'mx', false)
+                vim.cmd('redraw!')
+            end
+            -- Step upward until winline == 4 (1 row below top scrolloff margin 1 + 2 = 3)
+            while vim.fn.winline() > 4 do
+                vim.api.nvim_feedkeys('k', 'mx', false)
+                vim.cmd('redraw!')
+            end
+            -- Moving from winline 4 -> 3 hits 1 + scrolloff (3) WITHOUT scrolling yet;
+            -- next k from 3 -> 2 MUST scroll up 1 row via <C-y> keeping winline == 3!
+            local before_hit = vim.fn.winsaveview()
+            vim.api.nvim_feedkeys('k', 'mx', false)
+            vim.cmd('redraw!')
+            local at_top_margin = { view = vim.fn.winsaveview(), wl = vim.fn.winline() }
+            vim.api.nvim_feedkeys('k', 'mx', false)
+            vim.cmd('redraw!')
+            local after_top_margin = { view = vim.fn.winsaveview(), wl = vim.fn.winline() }
+            vim.wo[0].winbar = ''
+            return { before_hit = before_hit, at_top_margin = at_top_margin, after_top_margin = after_top_margin }
+        """)
+        self.assertEqual(
+            winbar_up["at_top_margin"]["view"]["skipcol"],
+            winbar_up["before_hit"]["skipcol"],
+        )
+        self.assertEqual(winbar_up["at_top_margin"]["wl"], 3)
+        self.assertEqual(winbar_up["after_top_margin"]["wl"], 3)
+        self.assertLess(
+            winbar_up["after_top_margin"]["view"]["skipcol"],
+            winbar_up["at_top_margin"]["view"]["skipcol"],
+        )
+
+        # 2) Floating window with top border: text_h = 8, scrolloff = 2 -> 5 presses reach winline 6 with skipcol == 0!
+        float_trace = self.editor.exec_lua("""
+            local buf = vim.api.nvim_get_current_buf()
+            local fwin = vim.api.nvim_open_win(buf, true, {
+                relative = 'editor', row = 1, col = 2, width = 40, height = 8, border = 'single',
+            })
+            require('mdwrap.display').refresh()
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            for _ = 1, 5 do
+                vim.api.nvim_feedkeys('j', 'mx', false)
+                vim.cmd('redraw!')
+            end
+            local at_boundary = { view = vim.fn.winsaveview(), wl = vim.fn.winline() }
+            vim.api.nvim_feedkeys('j', 'mx', false)
+            vim.cmd('redraw!')
+            local after_boundary = { view = vim.fn.winsaveview(), wl = vim.fn.winline() }
+            vim.api.nvim_win_close(fwin, true)
+            return { at_boundary = at_boundary, after_boundary = after_boundary }
+        """)
+        self.assertEqual(float_trace["at_boundary"]["view"]["topline"], 1)
+        self.assertEqual(float_trace["at_boundary"]["view"]["skipcol"], 0)
+        self.assertEqual(float_trace["at_boundary"]["wl"], 6)
+        self.assertGreater(float_trace["after_boundary"]["view"]["skipcol"], 0)
+        self.assertEqual(float_trace["after_boundary"]["wl"], 6)
+
+    def test_user_buffer_local_keymap_changes_survive_display_cleanup(self):
+        if not self.conceal_aware_wrap():
+            self.skipTest("Neovim 0.13 buffer-local keymap preservation test")
+        self.editor.exec_lua("vim.keymap.set('n', 'j', 'gj')")
+        self.render(
+            ["First sentence. Second sentence. Last sentence."],
+            width=34,
+        )
+        self.assertEqual(
+            self.editor.exec_lua("return vim.fn.maparg('j', 'n', false, true).buffer"),
+            1,
+        )
+        # User replaces buffer-local 'j' and 'gj' while display is active
+        self.editor.exec_lua("""
+            vim.keymap.set('n', 'j', 'gjzz', { buffer = 0 })
+            vim.keymap.set('n', 'gj', 'gj<Cmd>let g:kept_user_gj = 1<CR>', { buffer = 0 })
+        """)
+        self.editor.exec_lua("require('mdwrap.display').refresh()")
+        self.editor.command("MdwrapDisplay disable")
+        self.settle()
+        preserved = self.editor.exec_lua("""
+            return {
+                j = vim.fn.maparg('j', 'n', false, true),
+                gj = vim.fn.maparg('gj', 'n', false, true),
+            }
+        """)
+        self.assertEqual(preserved["j"].get("buffer"), 1)
+        self.assertEqual(preserved["j"].get("rhs"), "gjzz")
+        self.assertEqual(preserved["gj"].get("buffer"), 1)
+        self.assertEqual(
+            preserved["gj"].get("rhs"), "gj<Cmd>let g:kept_user_gj = 1<CR>"
+        )
+
+    def test_smooth_scroll_lua_expr_callback_support(self):
+        if not self.conceal_aware_wrap():
+            self.skipTest("Neovim 0.13 Lua expr callback composition test")
+        self.editor.exec_lua("""
+            vim.o.scrolloff = 3
+            vim.o.display = 'lastline'
+            local display = require('mdwrap.display')
+            vim.keymap.set({'n', 'x'}, 'j', function()
+                return vim.v.count == 0 and display.motion('gj') or 'j'
+            end, { expr = true })
+            vim.keymap.set({'n', 'x'}, 'k', function()
+                return vim.v.count == 0 and display.motion('gk') or 'k'
+            end, { expr = true })
+        """)
+        paragraphs = [
+            f"第{idx}段包含足够折成四行的中文长句以便测试公开组合接口与计数物理行分支的协同效果，这里继续补充文字直到折满四行。"
+            for idx in range(1, 9)
+        ]
+        self.render(
+            paragraphs,
+            width=44,
+            display_options={"wrap_sentence": True, "max_width": 36, "right_margin": 0},
+        )
+        result = self.editor.exec_lua("""
+            -- Auto mode must not shadow the user's Lua callback on j/k with a buffer-local map
+            local j_buf_auto = vim.fn.maparg('j', 'n', false, true).buffer or 0
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            -- Counted 2j uses physical 'j' branch -> moves to line 3!
+            vim.api.nvim_feedkeys('2j', 'mx', false)
+            vim.cmd('redraw!')
+            local after_2j_line = vim.fn.line('.')
+            -- Uncounted j/k uses display.motion('gj'/'gk') -> smooth skipcol scrolling!
+            for _ = 1, 14 do
+                vim.api.nvim_feedkeys('j', 'mx', false)
+                vim.cmd('redraw!')
+            end
+            local skip_seen = false
+            for _ = 1, 8 do
+                vim.api.nvim_feedkeys('k', 'mx', false)
+                vim.cmd('redraw!')
+                if vim.fn.winsaveview().skipcol > 0 then skip_seen = true end
+            end
+            -- Explicit keys = {'j', 'k'} also preserves v:count branches on plain Lua expr callbacks!
+            vim.keymap.set({'n', 'x'}, 'j', function()
+                return vim.v.count == 0 and 'gj' or 'j'
+            end, { expr = true })
+            vim.keymap.set({'n', 'x'}, 'k', function()
+                return vim.v.count == 0 and 'gk' or 'k'
+            end, { expr = true })
+            require('mdwrap.display').configure({
+                wrap_sentence = true, max_width = 36, right_margin = 0,
+                smooth_scroll = { keys = { 'j', 'k' } },
+            })
+            require('mdwrap.display').refresh()
+            local j_buf_explicit = vim.fn.maparg('j', 'n', false, true).buffer or 0
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            vim.api.nvim_feedkeys('2j', 'mx', false)
+            vim.cmd('redraw!')
+            local explicit_2j_line = vim.fn.line('.')
+            for _ = 1, 14 do
+                vim.api.nvim_feedkeys('j', 'mx', false)
+                vim.cmd('redraw!')
+            end
+            local explicit_skip_seen = false
+            for _ = 1, 8 do
+                vim.api.nvim_feedkeys('k', 'mx', false)
+                vim.cmd('redraw!')
+                if vim.fn.winsaveview().skipcol > 0 then explicit_skip_seen = true end
+            end
+            -- smooth_scroll = false must disable display.motion() even when user natively enables smoothscroll
+            vim.o.smoothscroll = true
+            vim.wo[0].smoothscroll = true
+            require('mdwrap.display').configure({
+                wrap_sentence = true, max_width = 36, right_margin = 0,
+                smooth_scroll = false,
+            })
+            require('mdwrap.display').refresh()
+            vim.cmd('normal! gg0')
+            vim.cmd('redraw!')
+            for _ = 1, 13 do vim.cmd('normal! gj') end
+            vim.cmd('redraw!')
+            local motion_when_disabled = require('mdwrap.display').motion('gj')
+            return {
+                j_buf_auto = j_buf_auto,
+                after_2j_line = after_2j_line,
+                skip_seen = skip_seen,
+                j_buf_explicit = j_buf_explicit,
+                explicit_2j_line = explicit_2j_line,
+                explicit_skip_seen = explicit_skip_seen,
+                motion_when_disabled = motion_when_disabled,
+            }
+        """)
+        self.assertEqual(result["j_buf_auto"], 0)
+        self.assertEqual(result["after_2j_line"], 3)
+        self.assertTrue(result["skip_seen"])
+        self.assertEqual(result["j_buf_explicit"], 1)
+        self.assertEqual(result["explicit_2j_line"], 3)
+        self.assertTrue(result["explicit_skip_seen"])
+        self.assertEqual(result["motion_when_disabled"], "gj")
+
 
 if __name__ == "__main__":
     if os.environ.get("REQUIRE_RENDER_MARKDOWN") and not RENDER.is_dir():
