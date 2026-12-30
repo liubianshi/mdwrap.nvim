@@ -26,7 +26,8 @@ end
 local function display_mode()
   local mode = vim.api.nvim_get_mode().mode
   if mode == "v" or mode == "V" or mode == "\22" then return "v" end
-  if mode == "n" or mode == "c" then return mode end
+  if mode == "n" or mode == "niI" or mode:sub(1, 2) == "no" then return "n" end
+  if mode == "c" or mode == "cr" then return "c" end
   return mode:sub(1, 1) == "i" and "i" or nil
 end
 

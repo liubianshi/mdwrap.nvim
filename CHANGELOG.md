@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- 修复普通模式下使用 `x`、`X`、`dd`、`dw`、`yy` 等经由 operator-pending 模式（`no`、`nov`、`noV`、`no<C-v>`），以及插入模式 `<C-o>`（`niI`）和命令行覆盖模式（`cr`）时，显示折行短暂释放并闪烁关闭的问题。
 - 修复显示折行滚动时的底部半截段落漏折、双稳态翻转与异步下一帧重排闪烁：
   视口底边改由 `nvim_win_text_height` 精确探测（覆盖 `display=lastline` 截断段落）并扩展上下 8 行预渲染带；
   `on_win` 重绘回调与 `WinScrolled` 同步按行增量更新 extmark，在同一 `changedtick` 内跨滚动保留行级规划缓存，

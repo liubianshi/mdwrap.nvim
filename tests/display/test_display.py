@@ -2799,6 +2799,129 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(result["explicit_skip_seen"])
         self.assertEqual(result["motion_when_disabled"], "gj")
 
+    def test_normal_x_and_operator_commands_do_not_release_display(self):
+        line = "这是一段用来测试普通模式下删除文字时不会短暂关闭折行渲染的中文段落。"
+        other = "First sentence. Second sentence. Last sentence."
+        self.render(
+            [line, "", other],
+            width=40,
+            display_options={"max_width": 24, "wrap_sentence": True},
+        )
+        self.editor.exec_lua("""
+            _G.option_writes = {}
+            local setter = vim.api.nvim_set_option_value
+            vim.api.nvim_set_option_value = function(name, value, opts)
+                _G.option_writes[#_G.option_writes + 1] = { name, value }
+                return setter(name, value, opts)
+            end
+            _G.dropped_frames = {}
+            vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace('test.x.trace'), {
+                on_win = function(_, win, buf)
+                    local count = 0
+                    for name, ns in pairs(vim.api.nvim_get_namespaces()) do
+                        if name:match('^mdwrap%.display%.') then
+                            count = count + #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {})
+                        end
+                    end
+                    if not vim.wo[win].wrap or count == 0 then
+                        _G.dropped_frames[#_G.dropped_frames + 1] = {
+                            mode = vim.api.nvim_get_mode().mode,
+                            wrap = vim.wo[win].wrap,
+                            marks = count,
+                        }
+                    end
+                end,
+            })
+        """)
+        for keys in ("x", "x", "lX", "yy", "i\x0fx\x1b"):
+            with self.subTest(keys=keys):
+                self.editor.input(keys)
+                self.settle()
+                self.assertTrue(self.option("wrap"))
+                self.assertEqual({mark[1] for mark in self.marks()}, {0, 2})
+        self.assertEqual(self.editor.exec_lua("return _G.option_writes"), [])
+        self.assertEqual(self.editor.exec_lua("return _G.dropped_frames"), [])
+        self.assertEqual(
+            self.editor.current.buffer[0],
+            "用来测试普通模式下删除文字时不会短暂关闭折行渲染的中文段落。",
+        )
+
+    def test_operator_pending_modes_preserve_display_and_conceal(self):
+        line = "中" * 6 + "**粗体**" + "中" * 16
+        self.render(
+            [line, "", line],
+            width=40,
+            display_options={"max_width": 20, "wrap_sentence": True},
+        )
+        before_rows = self.rows(6)
+        before_marks = self.marks()
+        self.editor.exec_lua("""
+            _G.option_writes = {}
+            local setter = vim.api.nvim_set_option_value
+            vim.api.nvim_set_option_value = function(name, value, opts)
+                _G.option_writes[#_G.option_writes + 1] = { name, value }
+                return setter(name, value, opts)
+            end
+        """)
+        for keys, expected_mode in (
+            ("d", "no"),
+            ("dv", "nov"),
+            ("dV", "noV"),
+            ("d\x16", "no\x16"),
+        ):
+            with self.subTest(mode=expected_mode):
+                self.editor.input(keys)
+                self.settle()
+                self.assertEqual(self.editor.api.get_mode()["mode"], expected_mode)
+                self.assertTrue(self.option("wrap"))
+                self.assertEqual(self.marks(), before_marks)
+                self.assertEqual(self.rows(6), before_rows)
+                self.editor.input("\x1b")
+                self.settle()
+                self.assertEqual(self.editor.api.get_mode()["mode"], "n")
+                self.assertEqual(self.rows(6), before_rows)
+        self.assertEqual(self.editor.exec_lua("return _G.option_writes"), [])
+
+    @unittest.skipUnless(RENDER.is_dir(), "render-markdown checkout unavailable")
+    def test_real_renderer_normal_x_does_not_flicker_even_when_no_unrendered(self):
+        self.editor.exec_lua("""
+            _G.option_writes = {}
+            local setter = vim.api.nvim_set_option_value
+            vim.api.nvim_set_option_value = function(name, value, opts)
+                if name == 'wrap' or name == 'linebreak' or name == 'breakindent'
+                    or name == 'list' or name == 'showbreak' then
+                    _G.option_writes[#_G.option_writes + 1] = { name, value }
+                end
+                return setter(name, value, opts)
+            end
+        """)
+        for render_modes in (True, ["n"]):
+            with self.subTest(render_modes=render_modes):
+                self.setup_renderer(
+                    {"max_width": 24, "wrap_sentence": True},
+                    {"render_modes": render_modes},
+                )
+                line = "First sentence. **Bold** [Link](https://x). Last sentence."
+                self.source([line, "", line])
+                self.settle()
+                self.assertEqual({mark[1] for mark in self.marks()}, {0, 2})
+                self.editor.exec_lua("_G.option_writes = {}")
+                self.editor.input("x")
+                self.settle()
+                self.assertEqual(self.editor.exec_lua("return _G.option_writes"), [])
+                self.assertTrue(self.option("wrap"))
+                self.assertEqual({mark[1] for mark in self.marks()}, {0, 2})
+                self.assertEqual(self.editor.current.buffer[0], line[1:])
+                if render_modes == ["n"]:
+                    self.editor.input("d")
+                    self.settle()
+                    self.assertFalse(self.marks())
+                    self.assertFalse(self.option("wrap"))
+                    self.editor.input("\x1b")
+                    self.settle()
+                    self.assertTrue(self.option("wrap"))
+                    self.assertEqual({mark[1] for mark in self.marks()}, {0, 2})
+
 
 if __name__ == "__main__":
     if os.environ.get("REQUIRE_RENDER_MARKDOWN") and not RENDER.is_dir():
